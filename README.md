@@ -6,13 +6,13 @@
 
 1. **Build file `.ipa` tự động trên GitHub Actions**
    - Push mã nguồn lên nhánh `main` của repository GitHub (hoặc vào tab **Actions → Build Unsigned IPA → Run workflow**).
-   - Chờ workflow hoàn tất và tải xuống artifact **`ScreenTranslator-IPA`** chứa file `ScreenTranslator.ipa`.
+   - Chờ workflow hoàn tất và tải xuống artifact **`ScreenTranslator-IPA`** chứa file `ScreenTranslator.ipa` (đã nhúng sẵn entitlements App Group).
 
 2. **Cài đặt lên iPhone bằng SideStore**
-   - Tải `ScreenTranslator.ipa` về iPhone và mở bằng **SideStore** để cài đặt.
+   - Tải `ScreenTranslator.ipa` về iPhone và mở bằng **SideStore** để cài đặt *(lưu ý: không chọn "Remove App Extensions" để giữ `BroadcastExtension`)*.
    - SideStore sẽ tự động ký lại Bundle ID và App Group (`ALTAppGroups`), ứng dụng tự nhận diện App Group mới mà không cần cấu hình thêm.
 
-3. **Bật dịch màn hình thời gian thực**
-   - Mở **ScreenTranslator**, chọn ngôn ngữ đích và chỉnh vùng quét OCR (mặc định quét phần phụ đề phía dưới màn hình).
-   - Nhấn **Bật cửa sổ nổi PiP**, sau đó nhấn **Bắt đầu / Dừng quay màn hình (ReplayKit)** và chọn **ScreenTranslator Broadcast**.
-   - Chuyển sang game, truyện tranh hoặc ứng dụng bất kỳ: văn bản trong vùng quét sẽ được nhận diện offline bằng Apple Vision và dịch trực tiếp qua Google Dịch lên cửa sổ PiP.
+3. **Chọn vùng dịch (bôi vùng) và bật dịch thời gian thực**
+   - Mở **ScreenTranslator**, chọn ngôn ngữ đích và **Chế độ xoay màn hình** (`Tự động`, `Đứng`, `Nằm ngang Trái/Phải`).
+   - Chạm và kéo trực tiếp lên khung chọn vùng để **bôi vùng cần dịch** cho cả màn hình đứng lẫn màn hình ngang (có thể chọn ảnh chụp màn hình game/truyện mẫu làm nền để căn chuẩn).
+   - Nhấn **Bật cửa sổ nổi PiP**, sau đó nhấn **Bắt đầu / Dừng quay màn hình (ReplayKit)** rồi chuyển sang game hoặc truyện để dịch trực tiếp qua Google Dịch mà không cần PC.

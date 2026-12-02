@@ -1,3 +1,4 @@
+import CoreGraphics
 import CoreImage
 import CoreMedia
 import Foundation
@@ -11,16 +12,31 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var isTranslating = false
     private var lastRecognizedText = ""
     private var lastTargetLanguage = ""
+    private var lastOrientationTag = ""
 
     private let minimumScanInterval: TimeInterval = 0.8
     private let recognitionLanguages = ["ja", "zh-Hans", "zh-Hant", "en"]
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         resetState()
+        SharedBridge.shared.diagnosticStatus = "ReplayKit đang chạy — chờ khung hình..."
+        SharedBridge.shared.postTranslationUpdated()
+    }
+
+    override func broadcastPaused() {
+        SharedBridge.shared.diagnosticStatus = "ReplayKit đang tạm dừng"
+        SharedBridge.shared.postTranslationUpdated()
+    }
+
+    override func broadcastResumed() {
+        SharedBridge.shared.diagnosticStatus = "ReplayKit đã tiếp tục"
+        SharedBridge.shared.postTranslationUpdated()
     }
 
     override func broadcastFinished() {
         resetState()
+        SharedBridge.shared.diagnosticStatus = "ReplayKit đã dừng"
+        SharedBridge.shared.postTranslationUpdated()
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
@@ -37,6 +53,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         isTranslating = false
         lastRecognizedText = ""
         lastTargetLanguage = ""
+        lastOrientationTag = ""
         stateLock.unlock()
     }
 
@@ -62,42 +79,63 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
 
-        let orientation = extractOrientation(from: sampleBuffer)
-        let baseImage = CIImage(cvPixelBuffer: pixelBuffer)
-        let ciImage = orientation == .up ? baseImage : baseImage.oriented(orientation)
-
         let bridge = SharedBridge.shared
-        let cropX = min(max(bridge.cropX, 0.0), 1.0)
-        let cropY = min(max(bridge.cropY, 0.0), 1.0)
-        let cropWidth = min(max(bridge.cropWidth, 0.05), 1.0)
-        let cropHeight = min(max(bridge.cropHeight, 0.05), 1.0)
+        let sampleOrientation = extractOrientation(from: sampleBuffer)
+        let baseImage = CIImage(cvPixelBuffer: pixelBuffer)
+        let (ciImage, isLandscape) = orientImage(
+            baseImage,
+            sampleOrientation: sampleOrientation,
+            mode: bridge.orientationMode
+        )
+
+        let orientationTag = isLandscape ? "Nằm ngang" : "Màn hình đứng"
+        let crop = bridge.cropRect(forLandscape: isLandscape)
 
         let extent = ciImage.extent
-        let rectX = extent.origin.x + cropX * extent.width
-        let rectY = extent.origin.y + (1.0 - cropY - cropHeight) * extent.height
-        let rectWidth = cropWidth * extent.width
-        let rectHeight = cropHeight * extent.height
+        let rectX = extent.origin.x + crop.x * extent.width
+        let rectY = extent.origin.y + (1.0 - crop.y - crop.height) * extent.height
+        let rectWidth = crop.width * extent.width
+        let rectHeight = crop.height * extent.height
 
         let cropRect = CGRect(x: rectX, y: rectY, width: rectWidth, height: rectHeight).intersection(extent)
         guard !cropRect.isNull, cropRect.width >= 8, cropRect.height >= 8 else { return }
 
-        let croppedImage = ciImage.cropped(to: cropRect)
+        let croppedImage = ciImage
+            .cropped(to: cropRect)
+            .transformed(by: CGAffineTransform(translationX: -cropRect.origin.x, y: -cropRect.origin.y))
+
         let recognizedText = recognizeText(in: croppedImage)
-        guard !recognizedText.isEmpty else { return }
+        guard !recognizedText.isEmpty else {
+            updateDiagnosticIfChanged("Đang quét (\(orientationTag)) — chưa thấy chữ trong vùng chọn")
+            return
+        }
 
         let targetLanguage = bridge.targetLanguage
 
         stateLock.lock()
-        if isTranslating || (recognizedText == lastRecognizedText && targetLanguage == lastTargetLanguage) {
+        if isTranslating || (recognizedText == lastRecognizedText && targetLanguage == lastTargetLanguage && orientationTag == lastOrientationTag) {
             stateLock.unlock()
             return
         }
         isTranslating = true
         lastRecognizedText = recognizedText
         lastTargetLanguage = targetLanguage
+        lastOrientationTag = orientationTag
         stateLock.unlock()
 
-        translateText(recognizedText, targetLanguage: targetLanguage)
+        bridge.lastRecognizedText = recognizedText
+        bridge.diagnosticStatus = "Đang dịch (\(orientationTag))..."
+        bridge.postTranslationUpdated()
+
+        translateText(recognizedText, targetLanguage: targetLanguage, orientationTag: orientationTag)
+    }
+
+    private func updateDiagnosticIfChanged(_ status: String) {
+        let bridge = SharedBridge.shared
+        if bridge.diagnosticStatus != status {
+            bridge.diagnosticStatus = status
+            bridge.postTranslationUpdated()
+        }
     }
 
     private func extractOrientation(from sampleBuffer: CMSampleBuffer) -> CGImagePropertyOrientation {
@@ -112,13 +150,56 @@ final class SampleHandler: RPBroadcastSampleHandler {
         return orientation
     }
 
+    private func orientImage(
+        _ baseImage: CIImage,
+        sampleOrientation: CGImagePropertyOrientation,
+        mode: ScreenOrientationMode
+    ) -> (image: CIImage, isLandscape: Bool) {
+        switch mode {
+        case .auto:
+            let oriented = sampleOrientation == .up ? baseImage : baseImage.oriented(sampleOrientation)
+            let isLandscape = oriented.extent.width > oriented.extent.height
+            return (oriented, isLandscape)
+
+        case .portrait:
+            let oriented = sampleOrientation == .up ? baseImage : baseImage.oriented(sampleOrientation)
+            if oriented.extent.width <= oriented.extent.height {
+                return (oriented, false)
+            }
+            let forcedPortrait = baseImage.extent.width <= baseImage.extent.height
+                ? baseImage
+                : baseImage.oriented(.right)
+            return (forcedPortrait, false)
+
+        case .landscapeLeft:
+            let oriented = sampleOrientation == .up ? baseImage : baseImage.oriented(sampleOrientation)
+            if oriented.extent.width > oriented.extent.height && sampleOrientation != .up {
+                return (oriented, true)
+            }
+            if baseImage.extent.width > baseImage.extent.height {
+                return (baseImage, true)
+            }
+            return (baseImage.oriented(.left), true)
+
+        case .landscapeRight:
+            let oriented = sampleOrientation == .up ? baseImage : baseImage.oriented(sampleOrientation)
+            if oriented.extent.width > oriented.extent.height && sampleOrientation != .up {
+                return (oriented, true)
+            }
+            if baseImage.extent.width > baseImage.extent.height {
+                return (baseImage, true)
+            }
+            return (baseImage.oriented(.right), true)
+        }
+    }
+
     private func recognizeText(in image: CIImage) -> String {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = recognitionLanguages
         request.usesLanguageCorrection = true
 
-        let handler = VNImageRequestHandler(ciImage: image, options: [:])
+        let handler = VNImageRequestHandler(ciImage: image, orientation: .up, options: [:])
         do {
             try handler.perform([request])
         } catch {
@@ -132,7 +213,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func translateText(_ text: String, targetLanguage: String) {
+    private func translateText(_ text: String, targetLanguage: String, orientationTag: String) {
         var components = URLComponents(string: "https://translate.googleapis.com/translate_a/single")
         components?.queryItems = [
             URLQueryItem(name: "client", value: "gtx"),
@@ -161,13 +242,28 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 self.resetTranslatingState(clearCache: shouldClearCache)
             }
 
-            guard error == nil,
-                  let httpResponse = response as? HTTPURLResponse,
-                  (200..<300).contains(httpResponse.statusCode),
-                  let data,
+            if let error {
+                shouldClearCache = true
+                SharedBridge.shared.diagnosticStatus = "Lỗi mạng (\(orientationTag)): \(error.localizedDescription)"
+                SharedBridge.shared.postTranslationUpdated()
+                return
+            }
+
+            guard let httpResponse = response as? HTTPURLResponse,
+                  (200..<300).contains(httpResponse.statusCode) else {
+                shouldClearCache = true
+                let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+                SharedBridge.shared.diagnosticStatus = "Google Dịch trả về HTTP \(code)"
+                SharedBridge.shared.postTranslationUpdated()
+                return
+            }
+
+            guard let data,
                   let root = try? JSONSerialization.jsonObject(with: data) as? [Any],
                   let sentences = root.first as? [[Any]] else {
                 shouldClearCache = true
+                SharedBridge.shared.diagnosticStatus = "Không đọc được phản hồi từ Google Dịch"
+                SharedBridge.shared.postTranslationUpdated()
                 return
             }
 
@@ -177,8 +273,10 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
 
             guard !translated.isEmpty else { return }
-            SharedBridge.shared.translatedText = translated
-            SharedBridge.shared.postTranslationUpdated()
+            let bridge = SharedBridge.shared
+            bridge.translatedText = translated
+            bridge.diagnosticStatus = "Đang hoạt động (\(orientationTag))"
+            bridge.postTranslationUpdated()
         }
         task.resume()
     }

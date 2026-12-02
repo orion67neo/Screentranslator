@@ -9,11 +9,15 @@ final class PiPManager: NSObject, ObservableObject {
     @Published private(set) var isPiPActive = false
     @Published private(set) var isPiPPossible = false
     @Published private(set) var latestTranslation: String = SharedBridge.shared.translatedText
+    @Published private(set) var lastRecognizedSource: String = SharedBridge.shared.lastRecognizedText
+    @Published private(set) var extensionStatus: String = SharedBridge.shared.diagnosticStatus
+    @Published private(set) var pipErrorMessage: String = ""
     @Published private(set) var pipSupported = AVPictureInPictureController.isPictureInPictureSupported()
 
     let displayLayer = AVSampleBufferDisplayLayer()
 
     private let frameSize = CGSize(width: 720, height: 240)
+    private var controlTimebase: CMTimebase?
     private var pipController: AVPictureInPictureController?
     private var heartbeatTimer: Timer?
     private var cachedPixelBuffer: CVPixelBuffer?
@@ -26,12 +30,14 @@ final class PiPManager: NSObject, ObservableObject {
 
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = UIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0).cgColor
+        setupControlTimebase()
 
         configureAudioSession()
         setupPiPController()
         startObservingTranslationUpdates()
 
         renderText(latestTranslation, forceRedraw: true)
+        pipController?.invalidatePlaybackState()
         startHeartbeatTimer()
     }
 
@@ -43,24 +49,84 @@ final class PiPManager: NSObject, ObservableObject {
         }
     }
 
-    func togglePiP() {
-        guard let pipController else { return }
-
-        if pipController.isPictureInPictureActive {
-            pipController.stopPictureInPicture()
-        } else {
-            configureAudioSession()
-            renderText(latestTranslation, forceRedraw: false)
-            pipController.startPictureInPicture()
+    func notifyDisplayLayerAttached() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.configureAudioSession()
+            self.renderText(self.latestTranslation, forceRedraw: false)
+            self.pipController?.invalidatePlaybackState()
         }
     }
 
-    func refreshTranslation() {
-        let updated = SharedBridge.shared.translatedText
-        if updated != latestTranslation {
-            latestTranslation = updated
+    func togglePiP() {
+        guard let pipController else {
+            pipErrorMessage = "Thiết bị không hỗ trợ Picture-in-Picture."
+            return
         }
-        renderText(updated, forceRedraw: updated != cachedText)
+
+        pipErrorMessage = ""
+
+        if pipController.isPictureInPictureActive {
+            pipController.stopPictureInPicture()
+            return
+        }
+
+        configureAudioSession()
+        if let controlTimebase {
+            CMTimebaseSetRate(controlTimebase, rate: 1.0)
+        }
+        renderText(latestTranslation, forceRedraw: false)
+        pipController.invalidatePlaybackState()
+
+        if pipController.isPictureInPicturePossible {
+            pipController.startPictureInPicture()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self, let controller = self.pipController else { return }
+                self.renderText(self.latestTranslation, forceRedraw: false)
+                controller.invalidatePlaybackState()
+                if controller.isPictureInPicturePossible {
+                    controller.startPictureInPicture()
+                } else {
+                    self.pipErrorMessage = "PiP chưa sẵn sàng. Hãy thử lại sau 1 giây hoặc kiểm tra mục Settings > Picture in Picture trên iPhone."
+                }
+            }
+        }
+    }
+
+    func refreshFromBridge() {
+        let bridge = SharedBridge.shared
+        let updatedTranslation = bridge.translatedText
+        let updatedSource = bridge.lastRecognizedText
+        let updatedStatus = bridge.diagnosticStatus
+
+        if updatedTranslation != latestTranslation {
+            latestTranslation = updatedTranslation
+        }
+        if updatedSource != lastRecognizedSource {
+            lastRecognizedSource = updatedSource
+        }
+        if updatedStatus != extensionStatus {
+            extensionStatus = updatedStatus
+        }
+
+        renderText(updatedTranslation, forceRedraw: updatedTranslation != cachedText)
+        pipController?.invalidatePlaybackState()
+    }
+
+    private func setupControlTimebase() {
+        var timebase: CMTimebase?
+        let status = CMTimebaseCreateWithSourceClock(
+            allocator: kCFAllocatorDefault,
+            sourceClock: CMClockGetHostTimeClock(),
+            timebaseOut: &timebase
+        )
+
+        guard status == noErr, let timebase else { return }
+        controlTimebase = timebase
+        displayLayer.controlTimebase = timebase
+        CMTimebaseSetTime(timebase, time: .zero)
+        CMTimebaseSetRate(timebase, rate: 1.0)
     }
 
     private func configureAudioSession() {
@@ -69,7 +135,7 @@ final class PiPManager: NSObject, ObservableObject {
             try session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
             try session.setActive(true)
         } catch {
-            // Keep running even if simulator/audio hardware refuses activation
+            // Keep running even on simulator where audio hardware may reject activation
         }
     }
 
@@ -110,19 +176,14 @@ final class PiPManager: NSObject, ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.refreshTranslation()
+            self?.refreshFromBridge()
         }
     }
 
     private func startHeartbeatTimer() {
         heartbeatTimer?.invalidate()
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            let latest = SharedBridge.shared.translatedText
-            if latest != self.latestTranslation {
-                self.latestTranslation = latest
-            }
-            self.renderText(latest, forceRedraw: latest != self.cachedText)
+            self?.refreshFromBridge()
         }
         RunLoop.main.add(timer, forMode: .common)
         heartbeatTimer = timer
@@ -311,6 +372,7 @@ final class PiPManager: NSObject, ObservableObject {
 extension PiPManager: AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         DispatchQueue.main.async {
+            self.pipErrorMessage = ""
             self.isPiPActive = true
         }
     }
@@ -327,6 +389,7 @@ extension PiPManager: AVPictureInPictureControllerDelegate {
     ) {
         DispatchQueue.main.async {
             self.isPiPActive = false
+            self.pipErrorMessage = "Không thể mở PiP: \(error.localizedDescription)"
         }
     }
 }
@@ -336,6 +399,9 @@ extension PiPManager: AVPictureInPictureSampleBufferPlaybackDelegate {
         _ pictureInPictureController: AVPictureInPictureController,
         setPlaying playing: Bool
     ) {
+        if let controlTimebase {
+            CMTimebaseSetRate(controlTimebase, rate: playing ? 1.0 : 0.0)
+        }
         if playing {
             renderText(latestTranslation, forceRedraw: false)
         }

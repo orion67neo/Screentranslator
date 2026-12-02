@@ -73,6 +73,7 @@ targets:
       path: BroadcastExtension/Info.plist
       properties:
         CFBundleDisplayName: ScreenTranslator Broadcast
+        CFBundlePackageType: XPC!
         NSExtension:
           NSExtensionPointIdentifier: com.apple.broadcast-services-upload
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler

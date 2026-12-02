@@ -38,6 +38,14 @@ jobs:
           test -d build/ScreenTranslator.app
           test -d build/ScreenTranslator.app/PlugIns/BroadcastExtension.appex
 
+      - name: Ad-hoc sign with entitlements for SideStore/AltStore
+        run: |
+          sed 's/\$(PRODUCT_BUNDLE_IDENTIFIER)/com.vibe.screentranslator/g' App/ScreenTranslator.entitlements > build/App.entitlements
+          codesign -f -s - --entitlements BroadcastExtension/BroadcastExtension.entitlements build/ScreenTranslator.app/PlugIns/BroadcastExtension.appex
+          codesign -f -s - --entitlements build/App.entitlements build/ScreenTranslator.app
+          codesign -d --entitlements :- build/ScreenTranslator.app/PlugIns/BroadcastExtension.appex
+          codesign -d --entitlements :- build/ScreenTranslator.app
+
       - name: Package IPA
         run: |
           rm -rf Payload ScreenTranslator.ipa
