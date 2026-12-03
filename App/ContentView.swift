@@ -13,17 +13,17 @@ struct ScreenTranslatorApp: App {
 }
 
 private enum RegionInteractionMode: String, CaseIterable, Identifiable {
-    case draw
     case adjust
+    case draw
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .draw:
-            return "Bôi vùng mới"
         case .adjust:
-            return "Kéo góc / Di chuyển"
+            return "Chỉnh từng cạnh / Kéo khung"
+        case .draw:
+            return "Vẽ lại từ đầu"
         }
     }
 }
@@ -36,7 +36,7 @@ struct ContentView: View {
     @State private var orientationMode: ScreenOrientationMode = SharedBridge.shared.orientationMode
     @State private var editingLandscape: Bool = false
     @State private var cropRect: NormalizedCropRect = SharedBridge.shared.cropRect(forLandscape: false)
-    @State private var interactionMode: RegionInteractionMode = .draw
+    @State private var interactionMode: RegionInteractionMode = .adjust
     @State private var showFullRegionEditor = false
 
     @State private var selectedPhotoItem: PhotosPickerItem?
@@ -392,16 +392,16 @@ struct ContentView: View {
             .frame(maxWidth: .infinity)
             .frame(height: editingLandscape ? 190 : 320)
 
-            Text("Chạm và kéo ngón tay trực tiếp lên khung trên để bôi vùng cần dịch (\(percentSummary)).")
+            Text("Kéo trực tiếp 4 thanh cạnh (trên, dưới, trái, phải) hoặc 4 góc để chỉnh từng cạnh; kéo ở giữa để dời khung (\(percentSummary)).")
                 .font(.caption)
                 .foregroundColor(.secondary)
 
-            DisclosureGroup("Tinh chỉnh chi tiết theo %") {
+            DisclosureGroup("Tinh chỉnh từng cạnh theo %") {
                 VStack(spacing: 10) {
-                    CropSliderRow(title: "Vị trí X", value: xBinding, range: 0.0...0.95)
-                    CropSliderRow(title: "Vị trí Y", value: yBinding, range: 0.0...0.95)
-                    CropSliderRow(title: "Chiều rộng", value: widthBinding, range: 0.05...1.0)
-                    CropSliderRow(title: "Chiều cao", value: heightBinding, range: 0.05...1.0)
+                    CropSliderRow(title: "Cạnh Trái", value: leftEdgeBinding, range: 0.0...0.95)
+                    CropSliderRow(title: "Cạnh Phải", value: rightEdgeBinding, range: 0.05...1.0)
+                    CropSliderRow(title: "Cạnh Trên", value: topEdgeBinding, range: 0.0...0.95)
+                    CropSliderRow(title: "Cạnh Dưới", value: bottomEdgeBinding, range: 0.05...1.0)
                 }
                 .padding(.top, 8)
             }
@@ -421,50 +421,56 @@ struct ContentView: View {
         return "X:\(x)% Y:\(y)% R:\(w)% C:\(h)%"
     }
 
-    private var xBinding: Binding<Double> {
+    private var leftEdgeBinding: Binding<Double> {
         Binding(
             get: { cropRect.x },
-            set: { newVal in
+            set: { newLeft in
+                let right = cropRect.x + cropRect.width
+                let clampedLeft = min(max(newLeft, 0.0), right - 0.05)
                 var updated = cropRect
-                updated.x = newVal
-                updated.width = min(updated.width, 1.0 - newVal)
+                updated.x = clampedLeft
+                updated.width = right - clampedLeft
                 cropRect = updated.clamped()
                 saveActiveCropRect(cropRect)
             }
         )
     }
 
-    private var yBinding: Binding<Double> {
+    private var rightEdgeBinding: Binding<Double> {
+        Binding(
+            get: { cropRect.x + cropRect.width },
+            set: { newRight in
+                let clampedRight = max(min(newRight, 1.0), cropRect.x + 0.05)
+                var updated = cropRect
+                updated.width = clampedRight - cropRect.x
+                cropRect = updated.clamped()
+                saveActiveCropRect(cropRect)
+            }
+        )
+    }
+
+    private var topEdgeBinding: Binding<Double> {
         Binding(
             get: { cropRect.y },
-            set: { newVal in
+            set: { newTop in
+                let bottom = cropRect.y + cropRect.height
+                let clampedTop = min(max(newTop, 0.0), bottom - 0.05)
                 var updated = cropRect
-                updated.y = newVal
-                updated.height = min(updated.height, 1.0 - newVal)
+                updated.y = clampedTop
+                updated.height = bottom - clampedTop
                 cropRect = updated.clamped()
                 saveActiveCropRect(cropRect)
             }
         )
     }
 
-    private var widthBinding: Binding<Double> {
+    private var bottomEdgeBinding: Binding<Double> {
         Binding(
-            get: { cropRect.width },
-            set: { newVal in
+            get: { cropRect.y + cropRect.height },
+            set: { newBottom in
+                let clampedBottom = max(min(newBottom, 1.0), cropRect.y + 0.05)
                 var updated = cropRect
-                updated.width = min(newVal, 1.0 - updated.x)
-                cropRect = updated.clamped()
-                saveActiveCropRect(cropRect)
-            }
-        )
-    }
-
-    private var heightBinding: Binding<Double> {
-        Binding(
-            get: { cropRect.height },
-            set: { newVal in
-                var updated = cropRect
-                updated.height = min(newVal, 1.0 - updated.y)
+                updated.height = clampedBottom - cropRect.y
                 cropRect = updated.clamped()
                 saveActiveCropRect(cropRect)
             }
@@ -522,9 +528,13 @@ private struct InteractiveCropCanvas: View {
     @State private var dragStartRect: NormalizedCropRect?
     @State private var activeHandle: DragHandle?
 
-    private enum DragHandle {
+    private enum DragHandle: Equatable {
         case drawNew
         case move
+        case topEdge
+        case bottomEdge
+        case leftEdge
+        case rightEdge
         case topLeft
         case topRight
         case bottomLeft
@@ -600,6 +610,16 @@ private struct InteractiveCropCanvas: View {
                     .frame(width: 14, height: 14)
                     .position(pt)
             }
+
+            // Edge handles (Top, Bottom, Left, Right)
+            edgeHandleView(isHorizontal: true, isActive: activeHandle == .topEdge)
+                .position(x: boxX + boxW / 2, y: boxY)
+            edgeHandleView(isHorizontal: true, isActive: activeHandle == .bottomEdge)
+                .position(x: boxX + boxW / 2, y: boxY + boxH)
+            edgeHandleView(isHorizontal: false, isActive: activeHandle == .leftEdge)
+                .position(x: boxX, y: boxY + boxH / 2)
+            edgeHandleView(isHorizontal: false, isActive: activeHandle == .rightEdge)
+                .position(x: boxX + boxW, y: boxY + boxH / 2)
         }
         .frame(width: size.width, height: size.height)
         .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -633,6 +653,14 @@ private struct InteractiveCropCanvas: View {
             }
         }
         .frame(width: size.width, height: size.height)
+    }
+
+    private func edgeHandleView(isHorizontal: Bool, isActive: Bool) -> some View {
+        Capsule()
+            .fill(isActive ? Color.yellow : Color.white)
+            .overlay(Capsule().stroke(Color.cyan, lineWidth: 1.5))
+            .frame(width: isHorizontal ? 34 : 7, height: isHorizontal ? 7 : 34)
+            .shadow(color: .black.opacity(0.35), radius: 2)
     }
 
     private func cornerPoint(index: Int, x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat) -> CGPoint {
@@ -680,6 +708,24 @@ private struct InteractiveCropCanvas: View {
             next.x = min(max(startRect.x + dx, 0.0), 1.0 - startRect.width)
             next.y = min(max(startRect.y + dy, 0.0), 1.0 - startRect.height)
 
+        case .topEdge:
+            let bottom = startRect.y + startRect.height
+            let newY = min(max(startRect.y + dy, 0.0), bottom - minSize)
+            next = NormalizedCropRect(x: startRect.x, y: newY, width: startRect.width, height: bottom - newY)
+
+        case .bottomEdge:
+            let newBottom = max(min(startRect.y + startRect.height + dy, 1.0), startRect.y + minSize)
+            next = NormalizedCropRect(x: startRect.x, y: startRect.y, width: startRect.width, height: newBottom - startRect.y)
+
+        case .leftEdge:
+            let right = startRect.x + startRect.width
+            let newX = min(max(startRect.x + dx, 0.0), right - minSize)
+            next = NormalizedCropRect(x: newX, y: startRect.y, width: right - newX, height: startRect.height)
+
+        case .rightEdge:
+            let newRight = max(min(startRect.x + startRect.width + dx, 1.0), startRect.x + minSize)
+            next = NormalizedCropRect(x: startRect.x, y: startRect.y, width: newRight - startRect.x, height: startRect.height)
+
         case .topLeft:
             let right = startRect.x + startRect.width
             let bottom = startRect.y + startRect.height
@@ -710,7 +756,7 @@ private struct InteractiveCropCanvas: View {
         onCommit(clamped)
     }
 
-    private func resolveHandle(at point: CGPoint, rect: NormalizedCropRect, size: CGSize) -> DragHandle {
+    private func resolveHandle(at point: CGPoint, rect: NormalizedCropRect, size: CGSize) -> DragHandle? {
         if interactionMode == .draw {
             return .drawNew
         }
@@ -719,8 +765,8 @@ private struct InteractiveCropCanvas: View {
         let boxY = CGFloat(rect.y) * size.height
         let boxW = CGFloat(rect.width) * size.width
         let boxH = CGFloat(rect.height) * size.height
-        let threshold: CGFloat = 26
 
+        let cornerThreshold = min(22.0, max(10.0, min(boxW, boxH) * 0.28))
         let corners: [(DragHandle, CGPoint)] = [
             (.topLeft, CGPoint(x: boxX, y: boxY)),
             (.topRight, CGPoint(x: boxX + boxW, y: boxY)),
@@ -728,10 +774,44 @@ private struct InteractiveCropCanvas: View {
             (.bottomRight, CGPoint(x: boxX + boxW, y: boxY + boxH))
         ]
 
+        var bestCorner: (handle: DragHandle, distance: CGFloat)?
         for (handle, corner) in corners {
-            if hypot(point.x - corner.x, point.y - corner.y) <= threshold {
-                return handle
+            let d = hypot(point.x - corner.x, point.y - corner.y)
+            if d <= cornerThreshold, bestCorner == nil || d < bestCorner!.distance {
+                bestCorner = (handle, d)
             }
+        }
+        if let bestCorner {
+            return bestCorner.handle
+        }
+
+        let edgeTolerance: CGFloat = 28
+        var edgeCandidates: [(DragHandle, CGFloat)] = []
+
+        if point.x >= boxX - edgeTolerance && point.x <= boxX + boxW + edgeTolerance {
+            let topDist = abs(point.y - boxY)
+            if topDist <= edgeTolerance {
+                edgeCandidates.append((.topEdge, topDist))
+            }
+            let bottomDist = abs(point.y - (boxY + boxH))
+            if bottomDist <= edgeTolerance {
+                edgeCandidates.append((.bottomEdge, bottomDist))
+            }
+        }
+
+        if point.y >= boxY - edgeTolerance && point.y <= boxY + boxH + edgeTolerance {
+            let leftDist = abs(point.x - boxX)
+            if leftDist <= edgeTolerance {
+                edgeCandidates.append((.leftEdge, leftDist))
+            }
+            let rightDist = abs(point.x - (boxX + boxW))
+            if rightDist <= edgeTolerance {
+                edgeCandidates.append((.rightEdge, rightDist))
+            }
+        }
+
+        if let closestEdge = edgeCandidates.min(by: { $0.1 < $1.1 }) {
+            return closestEdge.0
         }
 
         let boxRect = CGRect(x: boxX, y: boxY, width: boxW, height: boxH)
@@ -739,7 +819,7 @@ private struct InteractiveCropCanvas: View {
             return .move
         }
 
-        return .drawNew
+        return nil
     }
 
     private func normalize(point: CGPoint, in size: CGSize) -> (x: Double, y: Double) {
