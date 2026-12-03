@@ -9,6 +9,7 @@ struct ScreenTranslatorApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .preferredColorScheme(.dark)
         }
     }
 }
@@ -22,10 +23,200 @@ private enum RegionInteractionMode: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .adjust:
-            return "Chỉnh từng cạnh / Kéo khung"
+            return "Chỉnh từng cạnh"
         case .draw:
-            return "Vẽ lại từ đầu"
+            return "Vẽ lại khung"
         }
+    }
+}
+
+// MARK: - Design System (Midnight Prism)
+
+private enum AppTheme {
+    static let canvasBg = Color(red: 0.035, green: 0.055, blue: 0.114)
+    static let canvasGlow = Color(red: 0.106, green: 0.137, blue: 0.345)
+    static let surfaceCard = Color(red: 0.071, green: 0.098, blue: 0.180)
+    static let surfaceElevated = Color(red: 0.106, green: 0.145, blue: 0.255)
+    static let surfaceWell = Color(red: 0.043, green: 0.063, blue: 0.129)
+
+    static let accentCyan = Color(red: 0.133, green: 0.827, blue: 0.933)
+    static let accentIndigo = Color(red: 0.388, green: 0.400, blue: 0.945)
+    static let actionTeal = Color(red: 0.031, green: 0.569, blue: 0.698)
+    static let actionIndigo = Color(red: 0.310, green: 0.275, blue: 0.898)
+
+    static let statusGreen = Color(red: 0.204, green: 0.827, blue: 0.600)
+    static let statusAmber = Color(red: 0.984, green: 0.749, blue: 0.141)
+    static let statusRose = Color(red: 0.984, green: 0.443, blue: 0.522)
+
+    static let textPrimary = Color(red: 0.973, green: 0.980, blue: 0.988)
+    static let textSecondary = Color(red: 0.580, green: 0.639, blue: 0.722)
+    static let textMuted = Color(red: 0.392, green: 0.455, blue: 0.545)
+
+    static let hairline = Color.white.opacity(0.08)
+
+    static let actionGradient = LinearGradient(
+        colors: [actionTeal, actionIndigo],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
+    static let activeCardBorder = LinearGradient(
+        colors: [accentCyan.opacity(0.60), accentIndigo.opacity(0.35)],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
+    static let subtleCardBorder = LinearGradient(
+        colors: [Color.white.opacity(0.14), Color.white.opacity(0.04)],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+}
+
+private struct AppCardModifier: ViewModifier {
+    var padding: CGFloat
+    var cornerRadius: CGFloat
+    var isHighlighted: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(padding)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(AppTheme.surfaceCard)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        isHighlighted ? AppTheme.activeCardBorder : AppTheme.subtleCardBorder,
+                        lineWidth: isHighlighted ? 1.2 : 1
+                    )
+            )
+    }
+}
+
+private extension View {
+    func appCard(padding: CGFloat = 12, cornerRadius: CGFloat = 16, highlighted: Bool = false) -> some View {
+        modifier(AppCardModifier(padding: padding, cornerRadius: cornerRadius, isHighlighted: highlighted))
+    }
+}
+
+private struct StatusPill: View {
+    let icon: String?
+    let text: String
+    let tint: Color
+    var showDot: Bool = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if showDot {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 6, height: 6)
+            } else if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            Text(text)
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundColor(tint)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(tint.opacity(0.14)))
+        .overlay(Capsule().strokeBorder(tint.opacity(0.28), lineWidth: 0.75))
+    }
+}
+
+private struct SettingRow<Control: View>: View {
+    let icon: String
+    let tint: Color
+    let title: String
+    var subtitle: String? = nil
+    @ViewBuilder let control: () -> Control
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(tint)
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(tint.opacity(0.16))
+                )
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(AppTheme.textPrimary)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundColor(AppTheme.textSecondary)
+                        .lineLimit(2)
+                }
+            }
+
+            Spacer(minLength: 6)
+
+            control()
+        }
+        .padding(.vertical, 3)
+    }
+}
+
+private struct SegmentedPillOption<Value: Hashable>: Identifiable {
+    let id: Value
+    let title: String
+    let icon: String?
+}
+
+private struct SegmentedPillBar<Value: Hashable>: View {
+    @Binding var selection: Value
+    let options: [SegmentedPillOption<Value>]
+    var compact: Bool = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(options) { option in
+                let isSelected = selection == option.id
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        selection = option.id
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if let icon = option.icon {
+                            Image(systemName: icon)
+                                .font(.system(size: compact ? 11 : 12, weight: .semibold))
+                        }
+                        Text(option.title)
+                            .font(.system(size: compact ? 12 : 13, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, compact ? 6 : 8)
+                    .padding(.horizontal, 6)
+                    .foregroundColor(isSelected ? .white : AppTheme.textSecondary)
+                    .background(
+                        RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
+                            .fill(isSelected ? AnyShapeStyle(AppTheme.actionGradient) : AnyShapeStyle(Color.clear))
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: compact ? 10 : 13, style: .continuous)
+                .fill(AppTheme.surfaceWell)
+                .overlay(
+                    RoundedRectangle(cornerRadius: compact ? 10 : 13, style: .continuous)
+                        .strokeBorder(AppTheme.hairline, lineWidth: 1)
+                )
+        )
     }
 }
 
@@ -44,6 +235,8 @@ struct ContentView: View {
     @State private var cropRect: NormalizedCropRect = SharedBridge.shared.cropRect(forLandscape: false)
     @State private var interactionMode: RegionInteractionMode = .adjust
     @State private var showFullRegionEditor = false
+    @State private var showDiagnosticsDetail = false
+    @State private var showEdgeSliders = false
 
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var referenceImage: UIImage?
@@ -86,33 +279,53 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                pinnedPiPHeader
-                    .padding(.horizontal)
-                    .padding(.top, 8)
-                    .padding(.bottom, 10)
-                    .background(Color(.systemBackground))
+            ZStack {
+                AppTheme.canvasBg
+                    .ignoresSafeArea()
 
-                Divider()
+                RadialGradient(
+                    colors: [AppTheme.canvasGlow.opacity(0.45), Color.clear],
+                    center: .top,
+                    startRadius: 20,
+                    endRadius: 360
+                )
+                .ignoresSafeArea()
 
-                ScrollView {
-                    VStack(spacing: 16) {
-                        modeSelectionSection
-                        if translationMode == "audio" {
-                            audioSettingsSection
+                VStack(spacing: 0) {
+                    pinnedControlDock
+                        .padding(.horizontal, 14)
+                        .padding(.top, 6)
+                        .padding(.bottom, 10)
+
+                    Rectangle()
+                        .fill(AppTheme.hairline)
+                        .frame(height: 1)
+
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 12) {
+                            modeSelectionSection
+
+                            if translationMode == "audio" {
+                                audioSettingsSection
+                            }
+
+                            diagnosticsSection
+                            settingsSection
+
+                            if translationMode == "ocr" {
+                                cropSection
+                            }
+
+                            quickGuideFooter
                         }
-                        controlSection
-                        diagnosticsSection
-                        settingsSection
-                        if translationMode == "ocr" {
-                            cropSection
-                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
                     }
-                    .padding()
                 }
             }
             .navigationTitle("ScreenTranslator")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
             .onAppear {
                 syncFromBridge()
             }
@@ -134,12 +347,54 @@ struct ContentView: View {
                     onCommit: saveActiveCropRect,
                     onReset: resetCurrentCropToDefaults
                 )
+                .preferredColorScheme(.dark)
             }
         }
+        .tint(AppTheme.accentCyan)
+        .preferredColorScheme(.dark)
     }
 
-    private var pinnedPiPHeader: some View {
+    private var pinnedControlDock: some View {
         VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                StatusPill(
+                    icon: nil,
+                    text: pipManager.isPiPActive
+                        ? "PiP đang nổi"
+                        : (pipManager.isPiPPossible ? "PiP sẵn sàng" : "Khởi tạo PiP..."),
+                    tint: pipManager.isPiPActive
+                        ? AppTheme.statusGreen
+                        : (pipManager.isPiPPossible ? AppTheme.accentCyan : AppTheme.statusAmber),
+                    showDot: true
+                )
+
+                Spacer()
+
+                Button {
+                    pipManager.runTranslationSelfTest()
+                } label: {
+                    HStack(spacing: 5) {
+                        if pipManager.isTestingTranslation {
+                            ProgressView()
+                                .scaleEffect(0.68)
+                                .tint(AppTheme.accentCyan)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        Text("Dịch thử")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundColor(AppTheme.accentCyan)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(AppTheme.accentCyan.opacity(0.14)))
+                    .overlay(Capsule().strokeBorder(AppTheme.accentCyan.opacity(0.32), lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .disabled(pipManager.isTestingTranslation)
+            }
+
             PiPDisplayView(
                 displayLayer: pipManager.displayLayer,
                 onAttach: {
@@ -147,131 +402,186 @@ struct ContentView: View {
                 }
             )
             .aspectRatio(3.0, contentMode: .fit)
-            .frame(maxHeight: 112)
-            .cornerRadius(10)
+            .frame(maxHeight: 84)
+            .background(AppTheme.surfaceWell)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(pipManager.isPiPActive ? Color.blue : Color.gray.opacity(0.35), lineWidth: pipManager.isPiPActive ? 2 : 1)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        pipManager.isPiPActive ? AnyShapeStyle(AppTheme.activeCardBorder) : AnyShapeStyle(AppTheme.hairline),
+                        lineWidth: pipManager.isPiPActive ? 1.5 : 1
+                    )
             )
 
             HStack(spacing: 8) {
-                Circle()
-                    .fill(pipManager.isPiPActive ? Color.blue : (pipManager.isPiPPossible ? Color.green : Color.orange))
-                    .frame(width: 8, height: 8)
-                Text(pipManager.isPiPActive ? "PiP đang bật nổi" : (pipManager.isPiPPossible ? "PiP sẵn sàng" : "Đang chuẩn bị PiP..."))
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(.secondary)
-                Spacer()
                 Button {
-                    pipManager.runTranslationSelfTest()
+                    pipManager.togglePiP()
                 } label: {
-                    HStack(spacing: 4) {
-                        if pipManager.isTestingTranslation {
-                            ProgressView()
-                                .scaleEffect(0.7)
-                        } else {
-                            Image(systemName: "play.circle.fill")
-                        }
-                        Text("Dịch thử lên PiP")
+                    HStack(spacing: 6) {
+                        Image(systemName: pipManager.isPiPActive ? "pip.exit" : "pip.enter")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(pipManager.isPiPActive ? "Tắt PiP" : "Bật PiP")
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
                     }
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.blue.opacity(0.14))
-                    .cornerRadius(8)
+                    .foregroundColor(pipManager.isPiPActive ? AppTheme.statusAmber : AppTheme.textPrimary)
+                    .padding(.horizontal, 14)
+                    .frame(height: 42)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(pipManager.isPiPActive ? AppTheme.statusAmber.opacity(0.16) : AppTheme.surfaceElevated)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(
+                                pipManager.isPiPActive ? AppTheme.statusAmber.opacity(0.45) : Color.white.opacity(0.14),
+                                lineWidth: 1
+                            )
+                    )
                 }
-                .disabled(pipManager.isTestingTranslation)
+                .buttonStyle(.plain)
+                .disabled(!pipManager.pipSupported)
+                .opacity(pipManager.pipSupported ? 1.0 : 0.5)
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(isExtensionEmbedded ? AnyShapeStyle(AppTheme.actionGradient) : AnyShapeStyle(AppTheme.surfaceElevated))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.white.opacity(isExtensionEmbedded ? 0.2 : 0.08), lineWidth: 1)
+                        )
+                        .frame(height: 42)
+                        .overlay(
+                            HStack(spacing: 7) {
+                                Image(systemName: "record.circle.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text("Bắt đầu / Dừng dịch")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(isExtensionEmbedded ? .white : AppTheme.textSecondary)
+                        )
+                        .allowsHitTesting(false)
+
+                    BroadcastPickerRepresentable(preferredExtension: broadcastExtensionBundleID)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 42)
+                }
+            }
+
+            if !pipManager.pipSupported {
+                Text("Thiết bị hoặc trình giả lập hiện tại không hỗ trợ Picture-in-Picture.")
+                    .font(.caption2)
+                    .foregroundColor(AppTheme.statusAmber)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if !pipManager.pipErrorMessage.isEmpty {
+                Text(pipManager.pipErrorMessage)
+                    .font(.caption2)
+                    .foregroundColor(AppTheme.statusRose)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .appCard(padding: 10, cornerRadius: 16, highlighted: pipManager.isPiPActive)
     }
 
     private var modeSelectionSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Chế độ dịch")
-                .font(.headline)
-
-            Picker("Chế độ dịch", selection: $translationMode) {
-                Text("Quét chữ (OCR)").tag("ocr")
-                Text("Nghe Livestream (Audio)").tag("audio")
-            }
-            .pickerStyle(.segmented)
-            .onChange(of: translationMode) { newMode in
-                SharedBridge.shared.translationMode = newMode
-                speechAuthorizationStatus = SFSpeechRecognizer.authorizationStatus()
-            }
+        SegmentedPillBar(
+            selection: $translationMode,
+            options: [
+                SegmentedPillOption(id: "ocr", title: "Quét chữ (OCR)", icon: "doc.text.viewfinder"),
+                SegmentedPillOption(id: "audio", title: "Nghe Audio", icon: "waveform")
+            ]
+        )
+        .onChange(of: translationMode) { newMode in
+            SharedBridge.shared.translationMode = newMode
+            speechAuthorizationStatus = SFSpeechRecognizer.authorizationStatus()
         }
-        .padding()
-        .background(Color(.secondarySystemBackground))
-        .cornerRadius(12)
     }
 
     private var audioSettingsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Cài đặt Nghe Livestream (Audio)")
-                .font(.headline)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("Nghe Livestream (Audio)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(AppTheme.textPrimary)
+                Spacer()
+                StatusPill(
+                    icon: speechAuthorizationStatus == .authorized ? "checkmark.circle.fill" : "mic.slash.fill",
+                    text: speechShortBadgeText,
+                    tint: speechStatusColor
+                )
+            }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Ngôn ngữ giọng nói nguồn")
-                    .font(.subheadline.weight(.medium))
+                Text("Giọng nói nguồn")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(AppTheme.textSecondary)
 
-                Picker("Ngôn ngữ giọng nói nguồn", selection: $speechSourceLanguage) {
-                    Text("Tiếng Nhật").tag("ja-JP")
-                    Text("Tiếng Anh").tag("en-US")
-                    Text("Tiếng Trung").tag("zh-CN")
-                    Text("Tiếng Hàn").tag("ko-KR")
-                }
-                .pickerStyle(.segmented)
+                SegmentedPillBar(
+                    selection: $speechSourceLanguage,
+                    options: [
+                        SegmentedPillOption(id: "ja-JP", title: "Nhật", icon: nil),
+                        SegmentedPillOption(id: "en-US", title: "Anh", icon: nil),
+                        SegmentedPillOption(id: "zh-CN", title: "Trung", icon: nil),
+                        SegmentedPillOption(id: "ko-KR", title: "Hàn", icon: nil)
+                    ],
+                    compact: true
+                )
                 .onChange(of: speechSourceLanguage) { newLocale in
                     SharedBridge.shared.speechSourceLanguage = newLocale
                 }
-            }
-
-            HStack(spacing: 8) {
-                Image(systemName: speechAuthorizationStatus == .authorized ? "checkmark.circle.fill" : "mic.slash.circle.fill")
-                    .foregroundColor(speechAuthorizationStatus == .authorized ? .green : .orange)
-                Text(speechStatusText)
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(speechAuthorizationStatus == .denied ? .red : .secondary)
             }
 
             if speechAuthorizationStatus != .authorized {
                 Button {
                     requestSpeechPermission()
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Image(systemName: "waveform.and.mic")
+                            .font(.system(size: 13, weight: .semibold))
                         Text(speechAuthorizationStatus == .denied ? "Mở Cài đặt cấp quyền Giọng nói" : "Cấp quyền Nhận diện giọng nói")
-                            .fontWeight(.semibold)
+                            .font(.system(size: 13, weight: .semibold))
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Color.indigo)
+                    .padding(.vertical, 9)
+                    .background(AppTheme.actionGradient)
                     .foregroundColor(.white)
-                    .cornerRadius(10)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-            }
+                .buttonStyle(.plain)
 
-            Text("Lưu ý: Vui lòng cấp quyền Nhận diện giọng nói tại đây trước khi bấm Broadcast, vì Broadcast Extension không tự hiện bảng xin quyền của iOS.")
-                .font(.caption)
-                .foregroundColor(.secondary)
+                Text("Cấp quyền tại đây trước khi Broadcast (Extension không tự hiện hộp thoại xin quyền).")
+                    .font(.caption2)
+                    .foregroundColor(AppTheme.textSecondary)
+            }
         }
-        .padding()
-        .background(Color(.secondarySystemBackground))
-        .cornerRadius(12)
+        .appCard(padding: 12)
     }
 
-    private var speechStatusText: String {
+    private var speechShortBadgeText: String {
         switch speechAuthorizationStatus {
         case .authorized:
-            return "Quyền Nhận diện giọng nói: Đã cấp phép"
+            return "Đã cấp quyền"
         case .denied:
-            return "Quyền Nhận diện giọng nói: Đã bị từ chối"
+            return "Bị từ chối"
         case .restricted:
-            return "Quyền Nhận diện giọng nói: Bị hạn chế trên thiết bị"
+            return "Bị hạn chế"
         case .notDetermined:
-            return "Quyền Nhận diện giọng nói: Chưa cấp quyền"
+            return "Chưa cấp quyền"
         @unknown default:
-            return "Quyền Nhận diện giọng nói: Không xác định"
+            return "Chưa rõ"
+        }
+    }
+
+    private var speechStatusColor: Color {
+        switch speechAuthorizationStatus {
+        case .authorized:
+            return AppTheme.statusGreen
+        case .denied:
+            return AppTheme.statusRose
+        default:
+            return AppTheme.statusAmber
         }
     }
 
@@ -289,132 +599,155 @@ struct ContentView: View {
         }
     }
 
-    private var controlSection: some View {
-        VStack(spacing: 12) {
-            Button {
-                pipManager.togglePiP()
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: pipManager.isPiPActive ? "pip.exit" : "pip.enter")
-                    Text(pipManager.isPiPActive ? "Tắt cửa sổ nổi PiP" : "Bật cửa sổ nổi PiP")
-                        .fontWeight(.semibold)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .background(pipManager.isPiPActive ? Color.orange : Color.blue)
-                .foregroundColor(.white)
-                .cornerRadius(12)
-            }
-            .disabled(!pipManager.pipSupported)
-
-            if !pipManager.pipSupported {
-                Text("Thiết bị hoặc trình giả lập hiện tại không hỗ trợ Picture-in-Picture.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            } else if !pipManager.pipErrorMessage.isEmpty {
-                Text(pipManager.pipErrorMessage)
-                    .font(.caption)
-                    .foregroundColor(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            ZStack {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(isExtensionEmbedded ? Color.green : Color.gray)
-                    .frame(height: 52)
-                    .overlay(
-                        HStack(spacing: 10) {
-                            Image(systemName: "record.circle")
-                            Text("Bắt đầu / Dừng quay màn hình (ReplayKit)")
-                                .fontWeight(.semibold)
-                        }
-                        .foregroundColor(.white)
-                    )
-
-                BroadcastPickerRepresentable(preferredExtension: broadcastExtensionBundleID)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-            }
-        }
-    }
-
     private var diagnosticsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: (isExtensionEmbedded && isAppGroupReady) ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
-                    .foregroundColor((isExtensionEmbedded && isAppGroupReady) ? .green : .orange)
-                Text("Trạng thái & Kết quả dịch")
+        let systemHealthy = isExtensionEmbedded && isAppGroupReady
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Bản dịch trực tiếp")
                     .font(.subheadline.weight(.semibold))
+                    .foregroundColor(AppTheme.textPrimary)
+
+                Spacer()
+
+                StatusPill(
+                    icon: systemHealthy ? "checkmark.shield.fill" : "exclamationmark.triangle.fill",
+                    text: systemHealthy ? "Hệ thống sẵn sàng" : "Thiếu quyền/Extension",
+                    tint: systemHealthy ? AppTheme.statusGreen : AppTheme.statusAmber
+                )
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showDiagnosticsDetail.toggle()
+                    }
+                } label: {
+                    Image(systemName: showDiagnosticsDetail ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(AppTheme.textSecondary)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(AppTheme.surfaceWell))
+                }
+                .buttonStyle(.plain)
             }
 
-            Text("• ReplayKit: \(pipManager.extensionStatus)")
-                .font(.caption)
-                .foregroundColor(.secondary)
+            VStack(alignment: .leading, spacing: 5) {
+                if !pipManager.lastRecognizedSource.isEmpty {
+                    Text(pipManager.lastRecognizedSource)
+                        .font(.caption)
+                        .foregroundColor(AppTheme.textSecondary)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
 
-            if !pipManager.lastRecognizedSource.isEmpty {
-                Text("• Nội dung gốc: \(pipManager.lastRecognizedSource)")
-                    .font(.caption)
-                    .foregroundColor(.primary)
-                    .textSelection(.enabled)
+                    Rectangle()
+                        .fill(AppTheme.hairline)
+                        .frame(height: 1)
+                }
+
+                HStack(alignment: .top, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(AppTheme.accentCyan)
+                        .frame(width: 3)
+                        .padding(.vertical, 2)
+
+                    Text(pipManager.latestTranslation)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(AppTheme.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
             }
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(AppTheme.surfaceWell)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(AppTheme.hairline, lineWidth: 1)
+                    )
+            )
 
-            Text("• Bản dịch: \(pipManager.latestTranslation)")
-                .font(.caption.weight(.medium))
-                .foregroundColor(.blue)
-                .textSelection(.enabled)
+            if showDiagnosticsDetail || !systemHealthy {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("• ReplayKit: \(pipManager.extensionStatus)")
+                        .font(.caption2)
+                        .foregroundColor(AppTheme.textSecondary)
 
-            if !isExtensionEmbedded {
-                Text("• Cảnh báo: Không tìm thấy BroadcastExtension.appex! Nếu cài qua SideStore/AltStore, vui lòng KHÔNG chọn 'Remove App Extensions'.")
-                    .font(.caption)
-                    .foregroundColor(.red)
-            }
+                    if !isExtensionEmbedded {
+                        Text("• Thiếu BroadcastExtension.appex! Nếu cài qua SideStore/AltStore, KHÔNG chọn 'Remove App Extensions'.")
+                            .font(.caption2)
+                            .foregroundColor(AppTheme.statusRose)
+                    }
 
-            if !isAppGroupReady {
-                Text("• Cảnh báo: App Group (\(SharedBridge.shared.appGroupID)) chưa được cấp quyền. Hãy cài bản IPA có nhúng entitlements mới nhất.")
-                    .font(.caption)
-                    .foregroundColor(.red)
+                    if !isAppGroupReady {
+                        Text("• App Group (\(SharedBridge.shared.appGroupID)) chưa hoạt động. Hãy cài IPA đã nhúng entitlements mới nhất.")
+                            .font(.caption2)
+                            .foregroundColor(AppTheme.statusRose)
+                    }
+                }
+                .padding(.top, 2)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Color(.secondarySystemBackground))
-        .cornerRadius(12)
+        .appCard(padding: 12)
     }
 
     private var settingsSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Ngôn ngữ đích")
-                    .font(.headline)
-
-                Picker("Ngôn ngữ đích", selection: $targetLanguage) {
-                    Text("Tiếng Việt").tag("vi")
-                    Text("English").tag("en")
-                }
-                .pickerStyle(.segmented)
+        VStack(alignment: .leading, spacing: 8) {
+            SettingRow(icon: "globe", tint: AppTheme.accentCyan, title: "Ngôn ngữ đích") {
+                SegmentedPillBar(
+                    selection: $targetLanguage,
+                    options: [
+                        SegmentedPillOption(id: "vi", title: "Tiếng Việt", icon: nil),
+                        SegmentedPillOption(id: "en", title: "English", icon: nil)
+                    ],
+                    compact: true
+                )
+                .frame(width: 164)
                 .onChange(of: targetLanguage) { newValue in
                     SharedBridge.shared.targetLanguage = newValue
                 }
             }
 
             if translationMode == "ocr" {
-                Divider()
+                Rectangle().fill(AppTheme.hairline).frame(height: 1)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Chế độ xoay màn hình khi dịch")
-                        .font(.headline)
-
-                    Picker("Hướng màn hình", selection: $orientationMode) {
+                SettingRow(
+                    icon: "iphone",
+                    tint: AppTheme.accentIndigo,
+                    title: "Hướng màn hình",
+                    subtitle: "Chọn Ngang nếu game khóa xoay"
+                ) {
+                    Menu {
                         ForEach(ScreenOrientationMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                            Button {
+                                orientationMode = mode
+                            } label: {
+                                if orientationMode == mode {
+                                    Label(mode.title, systemImage: "checkmark")
+                                } else {
+                                    Text(mode.title)
+                                }
+                            }
                         }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(orientationMode.title)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundColor(AppTheme.accentCyan)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(AppTheme.surfaceWell)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(AppTheme.hairline, lineWidth: 1)
+                        )
                     }
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color(.tertiarySystemBackground))
-                    .cornerRadius(8)
                     .onChange(of: orientationMode) { newMode in
                         SharedBridge.shared.orientationMode = newMode
                         switch newMode {
@@ -426,68 +759,87 @@ struct ContentView: View {
                             break
                         }
                     }
-
-                    Text("• Tự động: tự nhận biết điện thoại đang đứng hay nằm ngang và áp dụng đúng vùng cắt tương ứng. Chọn Ngang (Trái/Phải) nếu game khóa hướng xoay.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
                 }
 
-                Divider()
+                Rectangle().fill(AppTheme.hairline).frame(height: 1)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Ghép dòng thông minh thành câu", isOn: $smartMergeLines)
-                        .font(.subheadline.weight(.medium))
+                SettingRow(
+                    icon: "text.alignleft",
+                    tint: AppTheme.statusGreen,
+                    title: "Ghép dòng thông minh",
+                    subtitle: "Nối dòng liền mạch theo thứ tự đọc"
+                ) {
+                    Toggle("", isOn: $smartMergeLines)
+                        .labelsHidden()
+                        .tint(AppTheme.accentCyan)
                         .onChange(of: smartMergeLines) { newValue in
                             SharedBridge.shared.smartMergeLines = newValue
                         }
-
-                    Text("• Tự động nối các câu hội thoại bị xuống dòng trong hộp thoại thành 1 câu hoàn chỉnh trước khi dịch.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
                 }
             }
         }
-        .padding()
-        .background(Color(.secondarySystemBackground))
-        .cornerRadius(12)
+        .appCard(padding: 12)
     }
 
     private var cropSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Chọn vùng dịch (Bôi vùng)")
-                    .font(.headline)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("Vùng quét OCR")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(AppTheme.textPrimary)
+
+                Text(percentSummary)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundColor(AppTheme.accentCyan)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(AppTheme.accentCyan.opacity(0.12)))
+
                 Spacer()
-                Button("Mặc định") {
+
+                Button {
                     resetCurrentCropToDefaults()
+                } label: {
+                    Text("Mặc định")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(AppTheme.textSecondary)
                 }
-                .font(.caption)
+                .buttonStyle(.plain)
             }
 
-            Picker("Cấu hình vùng theo hướng", selection: $editingLandscape) {
-                Text("Vùng Màn hình Đứng").tag(false)
-                Text("Vùng Màn hình Ngang").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .onChange(of: editingLandscape) { newIsLandscape in
-                cropRect = SharedBridge.shared.cropRect(forLandscape: newIsLandscape)
-            }
-
-            Picker("Thao tác bôi vùng", selection: $interactionMode) {
-                ForEach(RegionInteractionMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
+            HStack(spacing: 6) {
+                SegmentedPillBar(
+                    selection: $editingLandscape,
+                    options: [
+                        SegmentedPillOption(id: false, title: "Đứng", icon: "iphone"),
+                        SegmentedPillOption(id: true, title: "Ngang", icon: "iphone.landscape")
+                    ],
+                    compact: true
+                )
+                .frame(width: 136)
+                .onChange(of: editingLandscape) { newIsLandscape in
+                    cropRect = SharedBridge.shared.cropRect(forLandscape: newIsLandscape)
                 }
-            }
-            .pickerStyle(.segmented)
 
-            HStack(spacing: 10) {
+                Spacer(minLength: 4)
+
                 PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                    Label(referenceImage == nil ? "Ảnh game/truyện mẫu" : "Đổi ảnh mẫu", systemImage: "photo")
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(Color(.tertiarySystemBackground))
-                        .cornerRadius(8)
+                    HStack(spacing: 4) {
+                        Image(systemName: "photo")
+                        Text(referenceImage == nil ? "Ảnh mẫu" : "Đổi ảnh")
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(AppTheme.textPrimary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(AppTheme.surfaceWell)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(AppTheme.hairline, lineWidth: 1)
+                    )
                 }
 
                 if referenceImage != nil {
@@ -495,24 +847,34 @@ struct ContentView: View {
                         referenceImage = nil
                         selectedPhotoItem = nil
                     } label: {
-                        Label("Xóa ảnh", systemImage: "xmark.circle")
-                            .font(.caption)
-                            .foregroundColor(.red)
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundColor(AppTheme.statusRose)
                     }
+                    .buttonStyle(.plain)
                 }
-
-                Spacer()
 
                 Button {
                     showFullRegionEditor = true
                 } label: {
-                    Label("Mở rộng", systemImage: "arrow.up.left.and.arrow.down.right")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(Color.blue.opacity(0.15))
-                        .cornerRadius(8)
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        Text("Mở rộng")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(AppTheme.accentCyan)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(AppTheme.accentCyan.opacity(0.14))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(AppTheme.accentCyan.opacity(0.28), lineWidth: 0.75)
+                    )
                 }
+                .buttonStyle(.plain)
             }
 
             InteractiveCropCanvas(
@@ -523,26 +885,91 @@ struct ContentView: View {
                 onCommit: saveActiveCropRect
             )
             .frame(maxWidth: .infinity)
-            .frame(height: editingLandscape ? 190 : 320)
+            .frame(height: editingLandscape ? 184 : 292)
 
-            Text("Kéo trực tiếp 4 thanh cạnh (trên, dưới, trái, phải) hoặc 4 góc để chỉnh từng cạnh; kéo ở giữa để dời khung (\(percentSummary)).")
-                .font(.caption)
-                .foregroundColor(.secondary)
+            SegmentedPillBar(
+                selection: $interactionMode,
+                options: RegionInteractionMode.allCases.map {
+                    SegmentedPillOption(id: $0, title: $0.title, icon: $0 == .adjust ? "slider.horizontal.3" : "pencil.and.outline")
+                },
+                compact: true
+            )
 
-            DisclosureGroup("Tinh chỉnh từng cạnh theo %") {
-                VStack(spacing: 10) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showEdgeSliders.toggle()
+                }
+            } label: {
+                HStack {
+                    Text("Tinh chỉnh % từng cạnh")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(AppTheme.textSecondary)
+                    Spacer()
+                    Image(systemName: showEdgeSliders ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(AppTheme.textMuted)
+                }
+                .padding(.top, 2)
+            }
+            .buttonStyle(.plain)
+
+            if showEdgeSliders {
+                VStack(spacing: 8) {
                     CropSliderRow(title: "Cạnh Trái", value: leftEdgeBinding, range: 0.0...0.95)
                     CropSliderRow(title: "Cạnh Phải", value: rightEdgeBinding, range: 0.05...1.0)
                     CropSliderRow(title: "Cạnh Trên", value: topEdgeBinding, range: 0.0...0.95)
                     CropSliderRow(title: "Cạnh Dưới", value: bottomEdgeBinding, range: 0.05...1.0)
                 }
-                .padding(.top, 8)
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(AppTheme.surfaceWell)
+                )
             }
-            .font(.subheadline)
         }
-        .padding()
-        .background(Color(.secondarySystemBackground))
-        .cornerRadius(12)
+        .appCard(padding: 12)
+    }
+
+    private var quickGuideFooter: some View {
+        HStack(spacing: 0) {
+            guideStep(number: "1", text: "Bật PiP")
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundColor(AppTheme.textMuted)
+            Spacer(minLength: 4)
+            guideStep(number: "2", text: translationMode == "ocr" ? "Chọn vùng" : "Cấp quyền Mic")
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundColor(AppTheme.textMuted)
+            Spacer(minLength: 4)
+            guideStep(number: "3", text: "Bắt đầu dịch")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(AppTheme.surfaceCard.opacity(0.65))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(AppTheme.hairline, lineWidth: 1)
+                )
+        )
+    }
+
+    private func guideStep(number: String, text: String) -> some View {
+        HStack(spacing: 5) {
+            Text(number)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundColor(AppTheme.canvasBg)
+                .frame(width: 16, height: 16)
+                .background(Circle().fill(AppTheme.accentCyan))
+            Text(text)
+                .font(.caption2.weight(.medium))
+                .foregroundColor(AppTheme.textSecondary)
+                .lineLimit(1)
+        }
     }
 
     private var percentSummary: String {
@@ -714,7 +1141,7 @@ private struct InteractiveCropCanvas: View {
                     .clipped()
             } else {
                 LinearGradient(
-                    colors: [Color(red: 0.12, green: 0.14, blue: 0.20), Color(red: 0.08, green: 0.09, blue: 0.13)],
+                    colors: [AppTheme.surfaceElevated, AppTheme.surfaceWell],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -726,14 +1153,14 @@ private struct InteractiveCropCanvas: View {
                 path.addRect(CGRect(origin: .zero, size: size))
                 path.addRect(CGRect(x: boxX, y: boxY, width: boxW, height: boxH))
             }
-            .fill(Color.black.opacity(0.45), style: FillStyle(eoFill: true))
+            .fill(Color.black.opacity(0.52), style: FillStyle(eoFill: true))
 
             // Highlighted selection box
             Rectangle()
-                .fill(Color.cyan.opacity(0.16))
+                .fill(AppTheme.accentCyan.opacity(0.14))
                 .overlay(
                     Rectangle()
-                        .stroke(Color.cyan, lineWidth: 2)
+                        .stroke(AppTheme.accentCyan, lineWidth: 2)
                 )
                 .frame(width: max(8, boxW), height: max(8, boxH))
                 .offset(x: boxX, y: boxY)
@@ -743,7 +1170,7 @@ private struct InteractiveCropCanvas: View {
                 let pt = cornerPoint(index: index, x: boxX, y: boxY, w: boxW, h: boxH)
                 Circle()
                     .fill(Color.white)
-                    .overlay(Circle().stroke(Color.cyan, lineWidth: 2))
+                    .overlay(Circle().stroke(AppTheme.accentCyan, lineWidth: 2))
                     .frame(width: 14, height: 14)
                     .position(pt)
             }
@@ -794,10 +1221,10 @@ private struct InteractiveCropCanvas: View {
 
     private func edgeHandleView(isHorizontal: Bool, isActive: Bool) -> some View {
         Capsule()
-            .fill(isActive ? Color.yellow : Color.white)
-            .overlay(Capsule().stroke(Color.cyan, lineWidth: 1.5))
+            .fill(isActive ? AppTheme.statusAmber : Color.white)
+            .overlay(Capsule().stroke(AppTheme.accentCyan, lineWidth: 1.5))
             .frame(width: isHorizontal ? 34 : 7, height: isHorizontal ? 7 : 34)
-            .shadow(color: .black.opacity(0.35), radius: 2)
+            .shadow(color: .black.opacity(0.45), radius: 2)
     }
 
     private func cornerPoint(index: Int, x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat) -> CGPoint {
@@ -992,49 +1419,70 @@ private struct FullScreenRegionEditorView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                Picker("Hướng", selection: $editingLandscape) {
-                    Text("Màn hình Đứng").tag(false)
-                    Text("Màn hình Ngang").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: editingLandscape) { newIsLandscape in
-                    cropRect = SharedBridge.shared.cropRect(forLandscape: newIsLandscape)
-                }
+            ZStack {
+                AppTheme.canvasBg
+                    .ignoresSafeArea()
 
-                Picker("Thao tác", selection: $interactionMode) {
-                    ForEach(RegionInteractionMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
+                VStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        SegmentedPillBar(
+                            selection: $editingLandscape,
+                            options: [
+                                SegmentedPillOption(id: false, title: "Đứng", icon: "iphone"),
+                                SegmentedPillOption(id: true, title: "Ngang", icon: "iphone.landscape")
+                            ],
+                            compact: true
+                        )
+                        .frame(width: 148)
+                        .onChange(of: editingLandscape) { newIsLandscape in
+                            cropRect = SharedBridge.shared.cropRect(forLandscape: newIsLandscape)
+                        }
+
+                        SegmentedPillBar(
+                            selection: $interactionMode,
+                            options: RegionInteractionMode.allCases.map {
+                                SegmentedPillOption(
+                                    id: $0,
+                                    title: $0 == .adjust ? "Từng cạnh" : "Vẽ mới",
+                                    icon: $0 == .adjust ? "slider.horizontal.3" : "pencil.and.outline"
+                                )
+                            },
+                            compact: true
+                        )
                     }
-                }
-                .pickerStyle(.segmented)
 
-                InteractiveCropCanvas(
-                    cropRect: $cropRect,
-                    isLandscape: editingLandscape,
-                    interactionMode: interactionMode,
-                    referenceImage: referenceImage,
-                    onCommit: onCommit
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    InteractiveCropCanvas(
+                        cropRect: $cropRect,
+                        isLandscape: editingLandscape,
+                        interactionMode: interactionMode,
+                        referenceImage: referenceImage,
+                        onCommit: onCommit
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .padding(14)
             }
-            .padding()
-            .navigationTitle("Bôi vùng dịch")
+            .navigationTitle("Chọn vùng dịch")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("Mặc định") {
                         onReset()
                     }
+                    .foregroundColor(AppTheme.textSecondary)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Xong") {
                         dismiss()
                     }
                     .fontWeight(.semibold)
+                    .foregroundColor(AppTheme.accentCyan)
                 }
             }
         }
+        .tint(AppTheme.accentCyan)
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -1044,16 +1492,18 @@ private struct CropSliderRow: View {
     let range: ClosedRange<Double>
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 3) {
             HStack {
                 Text(title)
-                    .font(.subheadline)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(AppTheme.textPrimary)
                 Spacer()
                 Text("\(Int((value * 100).rounded()))%")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundColor(.secondary)
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundColor(AppTheme.accentCyan)
             }
             Slider(value: $value, in: range, step: 0.01)
+                .tint(AppTheme.accentCyan)
         }
     }
 }

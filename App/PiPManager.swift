@@ -32,7 +32,7 @@ final class PiPManager: NSObject, ObservableObject {
         super.init()
 
         displayLayer.videoGravity = .resizeAspect
-        displayLayer.backgroundColor = UIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0).cgColor
+        displayLayer.backgroundColor = UIColor(red: 0.043, green: 0.063, blue: 0.129, alpha: 1.0).cgColor
         setupControlTimebase()
 
         configureAudioSession()
@@ -323,7 +323,7 @@ final class PiPManager: NSObject, ObservableObject {
         let renderer = UIGraphicsImageRenderer(size: frameSize, format: format)
         return renderer.image { context in
             let fullRect = CGRect(origin: .zero, size: frameSize)
-            UIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0).setFill()
+            UIColor(red: 0.043, green: 0.063, blue: 0.129, alpha: 1.0).setFill()
             context.fill(fullRect)
 
             let displayString = text.trimmingCharacters(in: .whitespacesAndNewlines)
