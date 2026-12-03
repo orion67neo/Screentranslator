@@ -358,7 +358,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         let orientationTag = isLandscape ? "Nằm ngang" : "Màn hình đứng"
         let crop = bridge.cropRect(forLandscape: isLandscape)
         let targetLanguage = bridge.targetLanguage
-        let readingDirection = bridge.readingDirection
+        let readingDirection = TextReadingDirection.auto
         let smartMerge = bridge.smartMergeLines
 
         let configSignature = [
