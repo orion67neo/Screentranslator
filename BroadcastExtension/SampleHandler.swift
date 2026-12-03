@@ -33,6 +33,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     // MARK: - Speech Recognition (Livestream Audio) State
     private let speechLock = NSLock()
+    private let speechTimerQueue = DispatchQueue(label: "com.vibe.screentranslator.speechPause", qos: .userInitiated)
     private var speechRecognizer: SFSpeechRecognizer?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
@@ -41,12 +42,16 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var nextSpeechRestartTime: TimeInterval = 0
     private var speechSessionID: UInt64 = 0
     private var lastSpeechTranslateTime: TimeInterval = 0
-    private var lastSpeechTranslatedSource = ""
-    private var speechTranslateSeqID: UInt64 = 0
+    private var committedSegmentCount: Int = 0
+    private var pauseTimer: DispatchWorkItem?
+    private var pauseTimerID: UInt64 = 0
+    private var translationGeneration: Int = 0
+    private var lastSentUtterance: String = ""
 
-    private let speechAutoRestartInterval: TimeInterval = 40.0
-    private let speechMinimumTranslateInterval: TimeInterval = 1.8
-    private let speechRollingMaxLength = 150
+    private let speechAutoRestartInterval: TimeInterval = 45.0
+    private let speechSilencePauseInterval: TimeInterval = 1.1
+    private let speechMinimumTranslateInterval: TimeInterval = 1.2
+    private let speechMaxUtteranceLength: Int = 85
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         resetOCRState()
@@ -131,6 +136,9 @@ final class SampleHandler: RPBroadcastSampleHandler {
         activeSpeechLocale = localeIdentifier
         speechSessionStartTime = now
         nextSpeechRestartTime = 0
+        committedSegmentCount = 0
+        lastSentUtterance = ""
+        lastSpeechTranslateTime = 0
 
         if speechRecognizer == nil || speechRecognizer?.locale.identifier != localeIdentifier {
             speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))
@@ -176,31 +184,75 @@ final class SampleHandler: RPBroadcastSampleHandler {
         }
 
         var textToTranslate: String?
-        var activeSeq: UInt64 = 0
+        var currentGen: Int = 0
+        var isCommitStatus = false
         var shouldRestartAfterFinal = false
         var shouldResetOnError = false
 
         if let result {
-            let rawText = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-            let clippedText = Self.rollingTail(of: rawText, maxLength: speechRollingMaxLength)
-            let now = CFAbsoluteTimeGetCurrent()
-
-            if !clippedText.isEmpty {
-                let isDue = (now - lastSpeechTranslateTime) >= speechMinimumTranslateInterval
-                let changed = (clippedText != lastSpeechTranslatedSource)
-                if (result.isFinal && changed) || (isDue && changed) {
-                    lastSpeechTranslateTime = now
-                    lastSpeechTranslatedSource = clippedText
-                    speechTranslateSeqID &+= 1
-                    activeSeq = speechTranslateSeqID
-                    textToTranslate = clippedText
-                }
+            let segments = result.bestTranscription.segments
+            if segments.count < committedSegmentCount {
+                committedSegmentCount = 0
             }
 
-            if result.isFinal {
+            let activeSegments = segments.dropFirst(committedSegmentCount)
+            let joiner = (localeIdentifier.hasPrefix("ja") || localeIdentifier.hasPrefix("zh")) ? "" : " "
+            let currentUtterance = activeSegments
+                .map(\.substring)
+                .joined(separator: joiner)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            pauseTimer?.cancel()
+            pauseTimer = nil
+            pauseTimerID &+= 1
+
+            let now = CFAbsoluteTimeGetCurrent()
+
+            if currentUtterance.count > speechMaxUtteranceLength {
+                committedSegmentCount = segments.count
+                lastSentUtterance = ""
+                lastSpeechTranslateTime = now
+                translationGeneration += 1
+                currentGen = translationGeneration
+                textToTranslate = currentUtterance
+                isCommitStatus = true
+            } else if result.isFinal {
+                if !currentUtterance.isEmpty {
+                    committedSegmentCount = segments.count
+                    lastSentUtterance = ""
+                    lastSpeechTranslateTime = now
+                    translationGeneration += 1
+                    currentGen = translationGeneration
+                    textToTranslate = currentUtterance
+                    isCommitStatus = true
+                }
                 shouldRestartAfterFinal = true
                 stopSpeechRecognitionLocked(resetTranslateTracking: false)
                 nextSpeechRestartTime = 0
+            } else if !currentUtterance.isEmpty {
+                let totalSegmentsCount = segments.count
+                let scheduledTimerID = pauseTimerID
+                let workItem = DispatchWorkItem { [weak self] in
+                    self?.commitPausedUtterance(
+                        sessionID: sessionID,
+                        timerID: scheduledTimerID,
+                        localeIdentifier: localeIdentifier,
+                        utterance: currentUtterance,
+                        segmentCount: totalSegmentsCount
+                    )
+                }
+                pauseTimer = workItem
+                speechTimerQueue.asyncAfter(deadline: .now() + speechSilencePauseInterval, execute: workItem)
+
+                let isNewUtteranceStart = lastSentUtterance.isEmpty
+                let isDue = (now - lastSpeechTranslateTime) >= speechMinimumTranslateInterval
+                if currentUtterance != lastSentUtterance && (isNewUtteranceStart || isDue) {
+                    lastSentUtterance = currentUtterance
+                    lastSpeechTranslateTime = now
+                    translationGeneration += 1
+                    currentGen = translationGeneration
+                    textToTranslate = currentUtterance
+                }
             }
         } else if error != nil {
             shouldResetOnError = true
@@ -211,41 +263,12 @@ final class SampleHandler: RPBroadcastSampleHandler {
         speechLock.unlock()
 
         if let textToTranslate {
-            let targetLanguage = SharedBridge.shared.targetLanguage
-            SharedBridge.shared.updateBroadcastResult(
-                recognizedText: textToTranslate,
-                diagnosticStatus: "Đang nghe (\(localeIdentifier)) -> đang dịch..."
+            dispatchSpeechTranslation(
+                utterance: textToTranslate,
+                generation: currentGen,
+                localeIdentifier: localeIdentifier,
+                isCommit: isCommitStatus
             )
-
-            TranslationService.shared.translate(
-                text: textToTranslate,
-                targetLanguage: targetLanguage
-            ) { [weak self] translationResult in
-                guard let self else { return }
-
-                self.speechLock.lock()
-                let isLatest = (activeSeq == self.speechTranslateSeqID)
-                if case .failure = translationResult, isLatest {
-                    self.lastSpeechTranslatedSource = ""
-                }
-                self.speechLock.unlock()
-
-                guard isLatest else { return }
-
-                switch translationResult {
-                case .success(let translated):
-                    SharedBridge.shared.updateBroadcastResult(
-                        recognizedText: textToTranslate,
-                        translatedText: translated,
-                        diagnosticStatus: "Đang nghe livestream (\(localeIdentifier))"
-                    )
-                case .failure(let transError):
-                    SharedBridge.shared.updateBroadcastResult(
-                        recognizedText: textToTranslate,
-                        diagnosticStatus: "Lỗi dịch audio (\(localeIdentifier)): \(transError.localizedDescription)"
-                    )
-                }
-            }
         } else if shouldRestartAfterFinal {
             updateDiagnosticIfChanged("Đang nghe livestream (\(localeIdentifier))...")
         } else if shouldResetOnError {
@@ -253,9 +276,94 @@ final class SampleHandler: RPBroadcastSampleHandler {
         }
     }
 
+    private func commitPausedUtterance(
+        sessionID: UInt64,
+        timerID: UInt64,
+        localeIdentifier: String,
+        utterance: String,
+        segmentCount: Int
+    ) {
+        speechLock.lock()
+        guard sessionID == speechSessionID,
+              timerID == pauseTimerID,
+              let activeTimer = pauseTimer,
+              !activeTimer.isCancelled else {
+            speechLock.unlock()
+            return
+        }
+
+        pauseTimer = nil
+        pauseTimerID &+= 1
+        committedSegmentCount = segmentCount
+        lastSentUtterance = ""
+
+        let trimmed = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            speechLock.unlock()
+            return
+        }
+
+        lastSpeechTranslateTime = CFAbsoluteTimeGetCurrent()
+        translationGeneration += 1
+        let currentGen = translationGeneration
+        speechLock.unlock()
+
+        dispatchSpeechTranslation(
+            utterance: trimmed,
+            generation: currentGen,
+            localeIdentifier: localeIdentifier,
+            isCommit: true
+        )
+    }
+
+    private func dispatchSpeechTranslation(
+        utterance: String,
+        generation currentGen: Int,
+        localeIdentifier: String,
+        isCommit: Bool
+    ) {
+        let targetLanguage = SharedBridge.shared.targetLanguage
+        SharedBridge.shared.updateBroadcastResult(
+            recognizedText: utterance,
+            diagnosticStatus: isCommit
+                ? "Đã chốt câu (\(localeIdentifier)) -> đang dịch..."
+                : "Đang nghe (\(localeIdentifier)) -> đang dịch..."
+        )
+
+        TranslationService.shared.translate(
+            text: utterance,
+            targetLanguage: targetLanguage
+        ) { [weak self] translationResult in
+            guard let self else { return }
+
+            self.speechLock.lock()
+            let isLatestGen = (currentGen == self.translationGeneration)
+            if case .failure = translationResult, isLatestGen {
+                self.lastSentUtterance = ""
+            }
+            self.speechLock.unlock()
+
+            guard isLatestGen else { return }
+
+            switch translationResult {
+            case .success(let translated):
+                SharedBridge.shared.updateBroadcastResult(
+                    recognizedText: utterance,
+                    translatedText: translated,
+                    diagnosticStatus: "Đang nghe livestream (\(localeIdentifier))"
+                )
+            case .failure(let transError):
+                SharedBridge.shared.updateBroadcastResult(
+                    recognizedText: utterance,
+                    diagnosticStatus: "Lỗi dịch audio (\(localeIdentifier)): \(transError.localizedDescription)"
+                )
+            }
+        }
+    }
+
     private func stopSpeechRecognitionIfRunning() {
         speechLock.lock()
-        let hasActive = (recognitionRequest != nil || recognitionTask != nil)
+        let hasActive = (recognitionRequest != nil || recognitionTask != nil || pauseTimer != nil)
         if hasActive {
             stopSpeechRecognitionLocked(resetTranslateTracking: true)
         }
@@ -273,36 +381,22 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     private func stopSpeechRecognitionLocked(resetTranslateTracking: Bool) {
         speechSessionID &+= 1
+        pauseTimer?.cancel()
+        pauseTimer = nil
+        pauseTimerID &+= 1
         recognitionRequest?.endAudio()
         recognitionTask?.cancel()
         recognitionRequest = nil
         recognitionTask = nil
         speechSessionStartTime = 0
+        committedSegmentCount = 0
+        lastSentUtterance = ""
         if resetTranslateTracking {
             activeSpeechLocale = ""
             nextSpeechRestartTime = 0
             lastSpeechTranslateTime = 0
-            lastSpeechTranslatedSource = ""
-            speechTranslateSeqID &+= 1
+            translationGeneration += 1
         }
-    }
-
-    private static func rollingTail(of text: String, maxLength: Int) -> String {
-        guard text.count > maxLength else { return text }
-        let startIdx = text.index(text.endIndex, offsetBy: -maxLength)
-        let suffix = String(text[startIdx...])
-        let separators = CharacterSet(charactersIn: " 。、，.,!?！？\n")
-        let scanLimit = min(25, suffix.count)
-        for (offset, ch) in suffix.prefix(scanLimit).enumerated() {
-            if let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1, separators.contains(scalar) {
-                let nextIdx = suffix.index(suffix.startIndex, offsetBy: offset + 1)
-                let trimmed = String(suffix[nextIdx...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    return trimmed
-                }
-            }
-        }
-        return suffix.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: - OCR Pipeline

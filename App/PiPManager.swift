@@ -338,7 +338,9 @@ final class PiPManager: NSObject, ObservableObject {
             let maxTextWidth = frameSize.width - horizontalPadding * 2
             let maxTextHeight = frameSize.height - verticalPadding * 2
 
-            let candidateSizes: [CGFloat] = [30, 26, 22, 18]
+            let candidateSizes: [CGFloat] = content.count > 90
+                ? [24, 21, 18, 16]
+                : [30, 26, 22, 18, 16]
             var chosenAttributes: [NSAttributedString.Key: Any] = [:]
             var chosenBounding = CGRect.zero
 
