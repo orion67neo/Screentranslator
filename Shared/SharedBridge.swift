@@ -1,6 +1,6 @@
 import Foundation
 
-enum ScreenOrientationMode: String, CaseIterable, Identifiable {
+enum ScreenOrientationMode: String, CaseIterable, Identifiable, Codable {
     case auto
     case portrait
     case landscapeLeft
@@ -22,7 +22,7 @@ enum ScreenOrientationMode: String, CaseIterable, Identifiable {
     }
 }
 
-struct NormalizedCropRect: Equatable {
+struct NormalizedCropRect: Equatable, Codable {
     var x: Double
     var y: Double
     var width: Double
@@ -51,9 +51,21 @@ struct NormalizedCropRect: Equatable {
     }
 }
 
+private struct SharedStateFile: Codable {
+    var targetLanguage: String
+    var orientationMode: String
+    var portraitCrop: NormalizedCropRect
+    var landscapeCrop: NormalizedCropRect
+    var translatedText: String
+    var lastRecognizedText: String
+    var diagnosticStatus: String
+    var updatedAt: TimeInterval
+}
+
 final class SharedBridge {
     static let shared = SharedBridge()
     static let translationUpdatedNotification = Notification.Name("ScreenTranslatorTranslationUpdated")
+    private static let darwinNotificationName = "com.vibe.screentranslator.darwin.translationUpdated" as CFString
 
     private enum Keys {
         static let targetLanguage = "targetLanguage"
@@ -88,23 +100,20 @@ final class SharedBridge {
 
     let appGroupID: String
     private let defaults: UserDefaults
-    private let isUsingAppGroupSuite: Bool
+    private let containerURL: URL?
+    private let stateFileURL: URL?
+    private let stateLock = NSLock()
     private let observerLock = NSLock()
     private var isObservingDarwin = false
 
     private init() {
-        let groupID = Self.resolveAppGroupID()
-        self.appGroupID = groupID
+        let resolved = Self.resolveAppGroup()
+        self.appGroupID = resolved.id
+        self.containerURL = resolved.url
+        self.stateFileURL = resolved.url?.appendingPathComponent("screentranslator_state.json")
 
-        if let suiteDefaults = UserDefaults(suiteName: groupID) {
-            self.defaults = suiteDefaults
-            self.isUsingAppGroupSuite = true
-        } else {
-            self.defaults = .standard
-            self.isUsingAppGroupSuite = false
-        }
-
-        defaults.register(defaults: [
+        let suiteDefaults = UserDefaults(suiteName: resolved.id) ?? .standard
+        suiteDefaults.register(defaults: [
             Keys.targetLanguage: Defaults.targetLanguage,
             Keys.cropX: Defaults.cropX,
             Keys.cropY: Defaults.cropY,
@@ -119,23 +128,20 @@ final class SharedBridge {
             Keys.lastRecognizedText: "",
             Keys.diagnosticStatus: Defaults.diagnosticStatus
         ])
+        self.defaults = suiteDefaults
     }
 
     var isAppGroupContainerAvailable: Bool {
-        isUsingAppGroupSuite &&
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) != nil
+        containerURL != nil
     }
 
-    private static func resolveAppGroupID() -> String {
-        if let altGroups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String],
-           let firstGroup = altGroups.first,
-           !firstGroup.isEmpty {
-            return firstGroup
-        }
+    private static func resolveAppGroup() -> (id: String, url: URL?) {
+        var candidates: [String] = []
 
-        if let altGroup = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? String,
-           !altGroup.isEmpty {
-            return altGroup
+        if let altGroups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] {
+            candidates.append(contentsOf: altGroups.filter { !$0.isEmpty })
+        } else if let altGroup = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? String, !altGroup.isEmpty {
+            candidates.append(altGroup)
         }
 
         let extensionSuffix = ".BroadcastExtension"
@@ -143,125 +149,206 @@ final class SharedBridge {
         let mainBundleID = bundleID.hasSuffix(extensionSuffix)
             ? String(bundleID.dropLast(extensionSuffix.count))
             : bundleID
+        candidates.append("group.\(mainBundleID)")
+        candidates.append("group.com.vibe.screentranslator")
 
-        return "group.\(mainBundleID)"
-    }
+        var seen = Set<String>()
+        let uniqueCandidates = candidates.filter { seen.insert($0).inserted }
 
-    private var darwinNotificationName: CFString {
-        "\(appGroupID).translationUpdated" as CFString
+        for candidate in uniqueCandidates {
+            if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: candidate) {
+                return (candidate, url)
+            }
+        }
+
+        let fallback = uniqueCandidates.first ?? "group.com.vibe.screentranslator"
+        return (fallback, nil)
     }
 
     var targetLanguage: String {
         get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            if let fileState = readStateFileLocked(), !fileState.targetLanguage.isEmpty {
+                return fileState.targetLanguage
+            }
             let value = defaults.string(forKey: Keys.targetLanguage)
             return (value?.isEmpty == false) ? value! : Defaults.targetLanguage
         }
         set {
+            stateLock.lock()
+            defer { stateLock.unlock() }
             defaults.set(newValue, forKey: Keys.targetLanguage)
+            mutateStateFileLocked { $0.targetLanguage = newValue }
         }
     }
 
     var orientationMode: ScreenOrientationMode {
         get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            if let fileState = readStateFileLocked(),
+               let mode = ScreenOrientationMode(rawValue: fileState.orientationMode) {
+                return mode
+            }
             let raw = defaults.string(forKey: Keys.orientationMode) ?? Defaults.orientationMode
             return ScreenOrientationMode(rawValue: raw) ?? .auto
         }
         set {
+            stateLock.lock()
+            defer { stateLock.unlock() }
             defaults.set(newValue.rawValue, forKey: Keys.orientationMode)
+            mutateStateFileLocked { $0.orientationMode = newValue.rawValue }
         }
     }
 
     var cropX: Double {
-        get { (defaults.object(forKey: Keys.cropX) as? NSNumber)?.doubleValue ?? Defaults.cropX }
-        set { defaults.set(newValue, forKey: Keys.cropX) }
+        get { cropRect(forLandscape: false).x }
+        set {
+            var rect = cropRect(forLandscape: false)
+            rect.x = newValue
+            setCropRect(rect, forLandscape: false)
+        }
     }
 
     var cropY: Double {
-        get { (defaults.object(forKey: Keys.cropY) as? NSNumber)?.doubleValue ?? Defaults.cropY }
-        set { defaults.set(newValue, forKey: Keys.cropY) }
+        get { cropRect(forLandscape: false).y }
+        set {
+            var rect = cropRect(forLandscape: false)
+            rect.y = newValue
+            setCropRect(rect, forLandscape: false)
+        }
     }
 
     var cropWidth: Double {
-        get { (defaults.object(forKey: Keys.cropWidth) as? NSNumber)?.doubleValue ?? Defaults.cropWidth }
-        set { defaults.set(newValue, forKey: Keys.cropWidth) }
+        get { cropRect(forLandscape: false).width }
+        set {
+            var rect = cropRect(forLandscape: false)
+            rect.width = newValue
+            setCropRect(rect, forLandscape: false)
+        }
     }
 
     var cropHeight: Double {
-        get { (defaults.object(forKey: Keys.cropHeight) as? NSNumber)?.doubleValue ?? Defaults.cropHeight }
-        set { defaults.set(newValue, forKey: Keys.cropHeight) }
-    }
-
-    var landscapeCropX: Double {
-        get { (defaults.object(forKey: Keys.landscapeCropX) as? NSNumber)?.doubleValue ?? Defaults.landscapeCropX }
-        set { defaults.set(newValue, forKey: Keys.landscapeCropX) }
-    }
-
-    var landscapeCropY: Double {
-        get { (defaults.object(forKey: Keys.landscapeCropY) as? NSNumber)?.doubleValue ?? Defaults.landscapeCropY }
-        set { defaults.set(newValue, forKey: Keys.landscapeCropY) }
-    }
-
-    var landscapeCropWidth: Double {
-        get { (defaults.object(forKey: Keys.landscapeCropWidth) as? NSNumber)?.doubleValue ?? Defaults.landscapeCropWidth }
-        set { defaults.set(newValue, forKey: Keys.landscapeCropWidth) }
-    }
-
-    var landscapeCropHeight: Double {
-        get { (defaults.object(forKey: Keys.landscapeCropHeight) as? NSNumber)?.doubleValue ?? Defaults.landscapeCropHeight }
-        set { defaults.set(newValue, forKey: Keys.landscapeCropHeight) }
+        get { cropRect(forLandscape: false).height }
+        set {
+            var rect = cropRect(forLandscape: false)
+            rect.height = newValue
+            setCropRect(rect, forLandscape: false)
+        }
     }
 
     func cropRect(forLandscape isLandscape: Bool) -> NormalizedCropRect {
-        if isLandscape {
-            return NormalizedCropRect(
-                x: landscapeCropX,
-                y: landscapeCropY,
-                width: landscapeCropWidth,
-                height: landscapeCropHeight
-            ).clamped()
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
+        if let fileState = readStateFileLocked() {
+            return (isLandscape ? fileState.landscapeCrop : fileState.portraitCrop).clamped()
         }
-        return NormalizedCropRect(
-            x: cropX,
-            y: cropY,
-            width: cropWidth,
-            height: cropHeight
-        ).clamped()
+
+        return readCropFromDefaultsLocked(forLandscape: isLandscape)
     }
 
     func setCropRect(_ rect: NormalizedCropRect, forLandscape isLandscape: Bool) {
         let safe = rect.clamped()
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
         if isLandscape {
-            landscapeCropX = safe.x
-            landscapeCropY = safe.y
-            landscapeCropWidth = safe.width
-            landscapeCropHeight = safe.height
+            defaults.set(safe.x, forKey: Keys.landscapeCropX)
+            defaults.set(safe.y, forKey: Keys.landscapeCropY)
+            defaults.set(safe.width, forKey: Keys.landscapeCropWidth)
+            defaults.set(safe.height, forKey: Keys.landscapeCropHeight)
+            mutateStateFileLocked { $0.landscapeCrop = safe }
         } else {
-            cropX = safe.x
-            cropY = safe.y
-            cropWidth = safe.width
-            cropHeight = safe.height
+            defaults.set(safe.x, forKey: Keys.cropX)
+            defaults.set(safe.y, forKey: Keys.cropY)
+            defaults.set(safe.width, forKey: Keys.cropWidth)
+            defaults.set(safe.height, forKey: Keys.cropHeight)
+            mutateStateFileLocked { $0.portraitCrop = safe }
         }
     }
 
     var translatedText: String {
-        get { defaults.string(forKey: Keys.translatedText) ?? Defaults.translatedText }
-        set { defaults.set(newValue, forKey: Keys.translatedText) }
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            if let fileState = readStateFileLocked() {
+                return fileState.translatedText
+            }
+            return defaults.string(forKey: Keys.translatedText) ?? Defaults.translatedText
+        }
+        set {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            defaults.set(newValue, forKey: Keys.translatedText)
+            mutateStateFileLocked { $0.translatedText = newValue }
+        }
     }
 
     var lastRecognizedText: String {
-        get { defaults.string(forKey: Keys.lastRecognizedText) ?? "" }
-        set { defaults.set(newValue, forKey: Keys.lastRecognizedText) }
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            if let fileState = readStateFileLocked() {
+                return fileState.lastRecognizedText
+            }
+            return defaults.string(forKey: Keys.lastRecognizedText) ?? ""
+        }
+        set {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            defaults.set(newValue, forKey: Keys.lastRecognizedText)
+            mutateStateFileLocked { $0.lastRecognizedText = newValue }
+        }
     }
 
     var diagnosticStatus: String {
-        get { defaults.string(forKey: Keys.diagnosticStatus) ?? Defaults.diagnosticStatus }
-        set { defaults.set(newValue, forKey: Keys.diagnosticStatus) }
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            if let fileState = readStateFileLocked() {
+                return fileState.diagnosticStatus
+            }
+            return defaults.string(forKey: Keys.diagnosticStatus) ?? Defaults.diagnosticStatus
+        }
+        set {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            defaults.set(newValue, forKey: Keys.diagnosticStatus)
+            mutateStateFileLocked { $0.diagnosticStatus = newValue }
+        }
+    }
+
+    func updateBroadcastResult(
+        recognizedText: String? = nil,
+        translatedText: String? = nil,
+        diagnosticStatus: String? = nil
+    ) {
+        stateLock.lock()
+        if let recognizedText {
+            defaults.set(recognizedText, forKey: Keys.lastRecognizedText)
+        }
+        if let translatedText {
+            defaults.set(translatedText, forKey: Keys.translatedText)
+        }
+        if let diagnosticStatus {
+            defaults.set(diagnosticStatus, forKey: Keys.diagnosticStatus)
+        }
+        mutateStateFileLocked { state in
+            if let recognizedText { state.lastRecognizedText = recognizedText }
+            if let translatedText { state.translatedText = translatedText }
+            if let diagnosticStatus { state.diagnosticStatus = diagnosticStatus }
+        }
+        stateLock.unlock()
+
+        postTranslationUpdated()
     }
 
     func postTranslationUpdated() {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
-            CFNotificationName(darwinNotificationName),
+            CFNotificationName(Self.darwinNotificationName),
             nil,
             nil,
             true
@@ -285,9 +372,57 @@ final class SharedBridge {
                     )
                 }
             },
-            darwinNotificationName,
+            Self.darwinNotificationName,
             nil,
             .deliverImmediately
         )
+    }
+
+    private func readCropFromDefaultsLocked(forLandscape isLandscape: Bool) -> NormalizedCropRect {
+        if isLandscape {
+            return NormalizedCropRect(
+                x: (defaults.object(forKey: Keys.landscapeCropX) as? NSNumber)?.doubleValue ?? Defaults.landscapeCropX,
+                y: (defaults.object(forKey: Keys.landscapeCropY) as? NSNumber)?.doubleValue ?? Defaults.landscapeCropY,
+                width: (defaults.object(forKey: Keys.landscapeCropWidth) as? NSNumber)?.doubleValue ?? Defaults.landscapeCropWidth,
+                height: (defaults.object(forKey: Keys.landscapeCropHeight) as? NSNumber)?.doubleValue ?? Defaults.landscapeCropHeight
+            ).clamped()
+        }
+        return NormalizedCropRect(
+            x: (defaults.object(forKey: Keys.cropX) as? NSNumber)?.doubleValue ?? Defaults.cropX,
+            y: (defaults.object(forKey: Keys.cropY) as? NSNumber)?.doubleValue ?? Defaults.cropY,
+            width: (defaults.object(forKey: Keys.cropWidth) as? NSNumber)?.doubleValue ?? Defaults.cropWidth,
+            height: (defaults.object(forKey: Keys.cropHeight) as? NSNumber)?.doubleValue ?? Defaults.cropHeight
+        ).clamped()
+    }
+
+    private func readStateFileLocked() -> SharedStateFile? {
+        guard let url = stateFileURL,
+              let data = try? Data(contentsOf: url),
+              let state = try? JSONDecoder().decode(SharedStateFile.self, from: data) else {
+            return nil
+        }
+        return state
+    }
+
+    private func mutateStateFileLocked(_ transform: (inout SharedStateFile) -> Void) {
+        guard let url = stateFileURL else { return }
+
+        var state = readStateFileLocked() ?? SharedStateFile(
+            targetLanguage: defaults.string(forKey: Keys.targetLanguage) ?? Defaults.targetLanguage,
+            orientationMode: defaults.string(forKey: Keys.orientationMode) ?? Defaults.orientationMode,
+            portraitCrop: readCropFromDefaultsLocked(forLandscape: false),
+            landscapeCrop: readCropFromDefaultsLocked(forLandscape: true),
+            translatedText: defaults.string(forKey: Keys.translatedText) ?? Defaults.translatedText,
+            lastRecognizedText: defaults.string(forKey: Keys.lastRecognizedText) ?? "",
+            diagnosticStatus: defaults.string(forKey: Keys.diagnosticStatus) ?? Defaults.diagnosticStatus,
+            updatedAt: Date().timeIntervalSince1970
+        )
+
+        transform(&state)
+        state.updatedAt = Date().timeIntervalSince1970
+
+        if let encoded = try? JSONEncoder().encode(state) {
+            try? encoded.write(to: url, options: .atomic)
+        }
     }
 }

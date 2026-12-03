@@ -80,17 +80,27 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    controlSection
-                    diagnosticsSection
-                    settingsSection
-                    cropSection
-                    previewSection
+            VStack(spacing: 0) {
+                pinnedPiPHeader
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
+                    .background(Color(.systemBackground))
+
+                Divider()
+
+                ScrollView {
+                    VStack(spacing: 16) {
+                        controlSection
+                        diagnosticsSection
+                        settingsSection
+                        cropSection
+                    }
+                    .padding()
                 }
-                .padding()
             }
             .navigationTitle("ScreenTranslator")
+            .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 syncFromBridge()
             }
@@ -111,6 +121,53 @@ struct ContentView: View {
                     onCommit: saveActiveCropRect,
                     onReset: resetCurrentCropToDefaults
                 )
+            }
+        }
+    }
+
+    private var pinnedPiPHeader: some View {
+        VStack(spacing: 8) {
+            PiPDisplayView(
+                displayLayer: pipManager.displayLayer,
+                onAttach: {
+                    pipManager.notifyDisplayLayerAttached()
+                }
+            )
+            .aspectRatio(3.0, contentMode: .fit)
+            .frame(maxHeight: 112)
+            .cornerRadius(10)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(pipManager.isPiPActive ? Color.blue : Color.gray.opacity(0.35), lineWidth: pipManager.isPiPActive ? 2 : 1)
+            )
+
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(pipManager.isPiPActive ? Color.blue : (pipManager.isPiPPossible ? Color.green : Color.orange))
+                    .frame(width: 8, height: 8)
+                Text(pipManager.isPiPActive ? "PiP đang bật nổi" : (pipManager.isPiPPossible ? "PiP sẵn sàng" : "Đang chuẩn bị PiP..."))
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button {
+                    pipManager.runTranslationSelfTest()
+                } label: {
+                    HStack(spacing: 4) {
+                        if pipManager.isTestingTranslation {
+                            ProgressView()
+                                .scaleEffect(0.7)
+                        } else {
+                            Image(systemName: "play.circle.fill")
+                        }
+                        Text("Dịch thử lên PiP")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.blue.opacity(0.14))
+                    .cornerRadius(8)
+                }
+                .disabled(pipManager.isTestingTranslation)
             }
         }
     }
@@ -165,17 +222,29 @@ struct ContentView: View {
     }
 
     private var diagnosticsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: (isExtensionEmbedded && isAppGroupReady) ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
                     .foregroundColor((isExtensionEmbedded && isAppGroupReady) ? .green : .orange)
-                Text("Trạng thái hệ thống")
+                Text("Trạng thái & Kết quả dịch")
                     .font(.subheadline.weight(.semibold))
             }
 
             Text("• ReplayKit: \(pipManager.extensionStatus)")
                 .font(.caption)
                 .foregroundColor(.secondary)
+
+            if !pipManager.lastRecognizedSource.isEmpty {
+                Text("• OCR gốc: \(pipManager.lastRecognizedSource)")
+                    .font(.caption)
+                    .foregroundColor(.primary)
+                    .textSelection(.enabled)
+            }
+
+            Text("• Bản dịch: \(pipManager.latestTranslation)")
+                .font(.caption.weight(.medium))
+                .foregroundColor(.blue)
+                .textSelection(.enabled)
 
             if !isExtensionEmbedded {
                 Text("• Cảnh báo: Không tìm thấy BroadcastExtension.appex! Nếu cài qua SideStore/AltStore, vui lòng KHÔNG chọn 'Remove App Extensions'.")
@@ -337,49 +406,6 @@ struct ContentView: View {
                 .padding(.top, 8)
             }
             .font(.subheadline)
-        }
-        .padding()
-        .background(Color(.secondarySystemBackground))
-        .cornerRadius(12)
-    }
-
-    private var previewSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Bản dịch gần nhất (Xem trước PiP)")
-                .font(.headline)
-
-            PiPDisplayView(
-                displayLayer: pipManager.displayLayer,
-                onAttach: {
-                    pipManager.notifyDisplayLayerAttached()
-                }
-            )
-            .aspectRatio(3.0, contentMode: .fit)
-            .cornerRadius(10)
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.gray.opacity(0.3), lineWidth: 1)
-            )
-
-            if !pipManager.lastRecognizedSource.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Văn bản OCR nhận diện:")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.secondary)
-                    Text(pipManager.lastRecognizedSource)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .textSelection(.enabled)
-                }
-            }
-
-            Text(pipManager.latestTranslation)
-                .font(.body)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
-                .background(Color(.tertiarySystemBackground))
-                .cornerRadius(8)
-                .textSelection(.enabled)
         }
         .padding()
         .background(Color(.secondarySystemBackground))

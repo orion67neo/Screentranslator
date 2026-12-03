@@ -19,24 +19,28 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         resetState()
-        SharedBridge.shared.diagnosticStatus = "ReplayKit đang chạy — chờ khung hình..."
-        SharedBridge.shared.postTranslationUpdated()
+        SharedBridge.shared.updateBroadcastResult(
+            diagnosticStatus: "ReplayKit đang chạy — chờ khung hình..."
+        )
     }
 
     override func broadcastPaused() {
-        SharedBridge.shared.diagnosticStatus = "ReplayKit đang tạm dừng"
-        SharedBridge.shared.postTranslationUpdated()
+        SharedBridge.shared.updateBroadcastResult(
+            diagnosticStatus: "ReplayKit đang tạm dừng"
+        )
     }
 
     override func broadcastResumed() {
-        SharedBridge.shared.diagnosticStatus = "ReplayKit đã tiếp tục"
-        SharedBridge.shared.postTranslationUpdated()
+        SharedBridge.shared.updateBroadcastResult(
+            diagnosticStatus: "ReplayKit đã tiếp tục"
+        )
     }
 
     override func broadcastFinished() {
         resetState()
-        SharedBridge.shared.diagnosticStatus = "ReplayKit đã dừng"
-        SharedBridge.shared.postTranslationUpdated()
+        SharedBridge.shared.updateBroadcastResult(
+            diagnosticStatus: "ReplayKit đã dừng"
+        )
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
@@ -123,18 +127,39 @@ final class SampleHandler: RPBroadcastSampleHandler {
         lastOrientationTag = orientationTag
         stateLock.unlock()
 
-        bridge.lastRecognizedText = recognizedText
-        bridge.diagnosticStatus = "Đang dịch (\(orientationTag))..."
-        bridge.postTranslationUpdated()
+        bridge.updateBroadcastResult(
+            recognizedText: recognizedText,
+            diagnosticStatus: "Đã nhận diện chữ -> đang dịch (\(orientationTag))..."
+        )
 
-        translateText(recognizedText, targetLanguage: targetLanguage, orientationTag: orientationTag)
+        TranslationService.shared.translate(
+            text: recognizedText,
+            targetLanguage: targetLanguage
+        ) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let translated):
+                self.resetTranslatingState(clearCache: false)
+                SharedBridge.shared.updateBroadcastResult(
+                    recognizedText: recognizedText,
+                    translatedText: translated,
+                    diagnosticStatus: "Đã dịch xong (\(orientationTag))"
+                )
+
+            case .failure(let error):
+                self.resetTranslatingState(clearCache: true)
+                SharedBridge.shared.updateBroadcastResult(
+                    recognizedText: recognizedText,
+                    diagnosticStatus: "Lỗi dịch (\(orientationTag)): \(error.localizedDescription)"
+                )
+            }
+        }
     }
 
     private func updateDiagnosticIfChanged(_ status: String) {
         let bridge = SharedBridge.shared
         if bridge.diagnosticStatus != status {
-            bridge.diagnosticStatus = status
-            bridge.postTranslationUpdated()
+            bridge.updateBroadcastResult(diagnosticStatus: status)
         }
     }
 
@@ -211,73 +236,5 @@ final class SampleHandler: RPBroadcastSampleHandler {
             .compactMap { $0.topCandidates(1).first?.string }
             .joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func translateText(_ text: String, targetLanguage: String, orientationTag: String) {
-        var components = URLComponents(string: "https://translate.googleapis.com/translate_a/single")
-        components?.queryItems = [
-            URLQueryItem(name: "client", value: "gtx"),
-            URLQueryItem(name: "sl", value: "auto"),
-            URLQueryItem(name: "tl", value: targetLanguage),
-            URLQueryItem(name: "dt", value: "t"),
-            URLQueryItem(name: "q", value: text)
-        ]
-        if let encodedQuery = components?.percentEncodedQuery {
-            components?.percentEncodedQuery = encodedQuery.replacingOccurrences(of: "+", with: "%2B")
-        }
-
-        guard let url = components?.url else {
-            resetTranslatingState(clearCache: true)
-            return
-        }
-
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-        request.httpMethod = "GET"
-        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-
-        let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-            guard let self else { return }
-            var shouldClearCache = false
-            defer {
-                self.resetTranslatingState(clearCache: shouldClearCache)
-            }
-
-            if let error {
-                shouldClearCache = true
-                SharedBridge.shared.diagnosticStatus = "Lỗi mạng (\(orientationTag)): \(error.localizedDescription)"
-                SharedBridge.shared.postTranslationUpdated()
-                return
-            }
-
-            guard let httpResponse = response as? HTTPURLResponse,
-                  (200..<300).contains(httpResponse.statusCode) else {
-                shouldClearCache = true
-                let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-                SharedBridge.shared.diagnosticStatus = "Google Dịch trả về HTTP \(code)"
-                SharedBridge.shared.postTranslationUpdated()
-                return
-            }
-
-            guard let data,
-                  let root = try? JSONSerialization.jsonObject(with: data) as? [Any],
-                  let sentences = root.first as? [[Any]] else {
-                shouldClearCache = true
-                SharedBridge.shared.diagnosticStatus = "Không đọc được phản hồi từ Google Dịch"
-                SharedBridge.shared.postTranslationUpdated()
-                return
-            }
-
-            let translated = sentences
-                .compactMap { $0.first as? String }
-                .joined()
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-
-            guard !translated.isEmpty else { return }
-            let bridge = SharedBridge.shared
-            bridge.translatedText = translated
-            bridge.diagnosticStatus = "Đang hoạt động (\(orientationTag))"
-            bridge.postTranslationUpdated()
-        }
-        task.resume()
     }
 }

@@ -8,6 +8,7 @@ import UIKit
 final class PiPManager: NSObject, ObservableObject {
     @Published private(set) var isPiPActive = false
     @Published private(set) var isPiPPossible = false
+    @Published private(set) var isTestingTranslation = false
     @Published private(set) var latestTranslation: String = SharedBridge.shared.translatedText
     @Published private(set) var lastRecognizedSource: String = SharedBridge.shared.lastRecognizedText
     @Published private(set) var extensionStatus: String = SharedBridge.shared.diagnosticStatus
@@ -18,7 +19,9 @@ final class PiPManager: NSObject, ObservableObject {
 
     private let frameSize = CGSize(width: 720, height: 240)
     private var controlTimebase: CMTimebase?
+    private var lastPresentationTime: CMTime = .invalid
     private var pipController: AVPictureInPictureController?
+    private var silentAudioPlayer: AVAudioPlayer?
     private var heartbeatTimer: Timer?
     private var cachedPixelBuffer: CVPixelBuffer?
     private var cachedText: String = ""
@@ -33,6 +36,7 @@ final class PiPManager: NSObject, ObservableObject {
         setupControlTimebase()
 
         configureAudioSession()
+        prepareSilentKeepaliveAudio()
         setupPiPController()
         startObservingTranslationUpdates()
 
@@ -43,6 +47,7 @@ final class PiPManager: NSObject, ObservableObject {
 
     deinit {
         heartbeatTimer?.invalidate()
+        silentAudioPlayer?.stop()
         kvoObservations.forEach { $0.invalidate() }
         if let notificationObserver {
             NotificationCenter.default.removeObserver(notificationObserver)
@@ -68,28 +73,67 @@ final class PiPManager: NSObject, ObservableObject {
 
         if pipController.isPictureInPictureActive {
             pipController.stopPictureInPicture()
+            stopSilentKeepaliveAudio()
             return
         }
 
         configureAudioSession()
+        startSilentKeepaliveAudio()
+
         if let controlTimebase {
             CMTimebaseSetRate(controlTimebase, rate: 1.0)
         }
-        renderText(latestTranslation, forceRedraw: false)
+        renderText(latestTranslation, forceRedraw: true)
         pipController.invalidatePlaybackState()
 
         if pipController.isPictureInPicturePossible {
             pipController.startPictureInPicture()
         } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                 guard let self, let controller = self.pipController else { return }
-                self.renderText(self.latestTranslation, forceRedraw: false)
+                self.renderText(self.latestTranslation, forceRedraw: true)
                 controller.invalidatePlaybackState()
                 if controller.isPictureInPicturePossible {
                     controller.startPictureInPicture()
                 } else {
-                    self.pipErrorMessage = "PiP chưa sẵn sàng. Hãy thử lại sau 1 giây hoặc kiểm tra mục Settings > Picture in Picture trên iPhone."
+                    self.stopSilentKeepaliveAudio()
+                    self.pipErrorMessage = "PiP chưa sẵn sàng (isPictureInPicturePossible = false). Hãy đảm bảo khung xem trước PiP đang hiển thị trên màn hình và thiết bị đang không chạy trên Simulator."
                 }
+            }
+        }
+    }
+
+    func runTranslationSelfTest(sampleText: String = "こんにちは世界\nScreenTranslator is working!") {
+        guard !isTestingTranslation else { return }
+        isTestingTranslation = true
+        pipErrorMessage = ""
+
+        let targetLang = SharedBridge.shared.targetLanguage
+        SharedBridge.shared.updateBroadcastResult(
+            recognizedText: sampleText,
+            diagnosticStatus: "Đang kiểm tra dịch sang \(targetLang)..."
+        )
+        refreshFromBridge()
+
+        TranslationService.shared.translate(text: sampleText, targetLanguage: targetLang) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isTestingTranslation = false
+
+                switch result {
+                case .success(let translated):
+                    SharedBridge.shared.updateBroadcastResult(
+                        recognizedText: sampleText,
+                        translatedText: translated,
+                        diagnosticStatus: "Kiểm tra dịch + PiP thành công"
+                    )
+                case .failure(let error):
+                    SharedBridge.shared.updateBroadcastResult(
+                        recognizedText: sampleText,
+                        diagnosticStatus: "Lỗi kiểm tra dịch: \(error.localizedDescription)"
+                    )
+                }
+                self.refreshFromBridge()
             }
         }
     }
@@ -137,6 +181,59 @@ final class PiPManager: NSObject, ObservableObject {
         } catch {
             // Keep running even on simulator where audio hardware may reject activation
         }
+    }
+
+    private func prepareSilentKeepaliveAudio() {
+        let wavData = Self.makeSilentWavData()
+        if let player = try? AVAudioPlayer(data: wavData) {
+            player.volume = 0.0
+            player.numberOfLoops = -1
+            player.prepareToPlay()
+            silentAudioPlayer = player
+        }
+    }
+
+    private func startSilentKeepaliveAudio() {
+        if silentAudioPlayer == nil {
+            prepareSilentKeepaliveAudio()
+        }
+        if silentAudioPlayer?.isPlaying == false {
+            silentAudioPlayer?.play()
+        }
+    }
+
+    private func stopSilentKeepaliveAudio() {
+        if silentAudioPlayer?.isPlaying == true {
+            silentAudioPlayer?.pause()
+        }
+    }
+
+    private static func makeSilentWavData() -> Data {
+        let sampleRate: UInt32 = 8000
+        let sampleCount: UInt32 = 8000
+        let byteRate: UInt32 = sampleRate
+        let totalSize: UInt32 = 36 + sampleCount
+
+        var data = Data()
+        data.append(contentsOf: "RIFF".utf8)
+        appendLittleEndian(totalSize, to: &data)
+        data.append(contentsOf: "WAVEfmt ".utf8)
+        appendLittleEndian(UInt32(16), to: &data)
+        appendLittleEndian(UInt16(1), to: &data)
+        appendLittleEndian(UInt16(1), to: &data)
+        appendLittleEndian(sampleRate, to: &data)
+        appendLittleEndian(byteRate, to: &data)
+        appendLittleEndian(UInt16(1), to: &data)
+        appendLittleEndian(UInt16(8), to: &data)
+        data.append(contentsOf: "data".utf8)
+        appendLittleEndian(sampleCount, to: &data)
+        data.append(Data(repeating: 0x80, count: Int(sampleCount)))
+        return data
+    }
+
+    private static func appendLittleEndian<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
     }
 
     private func setupPiPController() {
@@ -228,29 +325,38 @@ final class PiPManager: NSObject, ObservableObject {
             paragraphStyle.alignment = .center
             paragraphStyle.lineBreakMode = .byWordWrapping
 
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 30, weight: .semibold),
-                .foregroundColor: UIColor.white,
-                .paragraphStyle: paragraphStyle
-            ]
-
             let horizontalPadding: CGFloat = 28
             let verticalPadding: CGFloat = 16
             let maxTextWidth = frameSize.width - horizontalPadding * 2
             let maxTextHeight = frameSize.height - verticalPadding * 2
 
-            let attributedText = NSAttributedString(string: content, attributes: attributes)
-            let bounding = attributedText.boundingRect(
-                with: CGSize(width: maxTextWidth, height: maxTextHeight),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                context: nil
-            )
+            let candidateSizes: [CGFloat] = [30, 26, 22, 18]
+            var chosenAttributes: [NSAttributedString.Key: Any] = [:]
+            var chosenBounding = CGRect.zero
 
-            let drawnHeight = min(ceil(bounding.height), maxTextHeight)
+            for fontSize in candidateSizes {
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: fontSize, weight: .semibold),
+                    .foregroundColor: UIColor.white,
+                    .paragraphStyle: paragraphStyle
+                ]
+                let bounding = NSAttributedString(string: content, attributes: attrs).boundingRect(
+                    with: CGSize(width: maxTextWidth, height: CGFloat.greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    context: nil
+                )
+                chosenAttributes = attrs
+                chosenBounding = bounding
+                if ceil(bounding.height) <= maxTextHeight {
+                    break
+                }
+            }
+
+            let drawnHeight = min(ceil(chosenBounding.height), maxTextHeight)
             let originY = verticalPadding + max(0, (maxTextHeight - drawnHeight) / 2.0)
             let drawRect = CGRect(x: horizontalPadding, y: originY, width: maxTextWidth, height: drawnHeight)
 
-            attributedText.draw(
+            NSAttributedString(string: content, attributes: chosenAttributes).draw(
                 with: drawRect,
                 options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine],
                 context: nil
@@ -327,9 +433,18 @@ final class PiPManager: NSObject, ObservableObject {
             return nil
         }
 
+        var pts = controlTimebase.map { CMTimebaseGetTime($0) } ?? .zero
+        if !pts.isValid || pts.isIndefinite {
+            pts = .zero
+        }
+        if lastPresentationTime.isValid && CMTimeCompare(pts, lastPresentationTime) <= 0 {
+            pts = CMTimeAdd(lastPresentationTime, CMTime(value: 1, timescale: 1000))
+        }
+        lastPresentationTime = pts
+
         var timingInfo = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: 1),
-            presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
+            duration: CMTime(value: 1, timescale: 30),
+            presentationTimeStamp: pts,
             decodeTimeStamp: .invalid
         )
 
@@ -361,6 +476,7 @@ final class PiPManager: NSObject, ObservableObject {
     private func enqueueSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
         if displayLayer.status == .failed {
             displayLayer.flush()
+            lastPresentationTime = .invalid
         }
 
         if displayLayer.isReadyForMoreMediaData {
@@ -374,12 +490,14 @@ extension PiPManager: AVPictureInPictureControllerDelegate {
         DispatchQueue.main.async {
             self.pipErrorMessage = ""
             self.isPiPActive = true
+            self.startSilentKeepaliveAudio()
         }
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         DispatchQueue.main.async {
             self.isPiPActive = false
+            self.stopSilentKeepaliveAudio()
         }
     }
 
@@ -389,6 +507,7 @@ extension PiPManager: AVPictureInPictureControllerDelegate {
     ) {
         DispatchQueue.main.async {
             self.isPiPActive = false
+            self.stopSilentKeepaliveAudio()
             self.pipErrorMessage = "Không thể mở PiP: \(error.localizedDescription)"
         }
     }
