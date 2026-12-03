@@ -34,6 +34,8 @@ struct ContentView: View {
 
     @State private var targetLanguage: String = SharedBridge.shared.targetLanguage
     @State private var orientationMode: ScreenOrientationMode = SharedBridge.shared.orientationMode
+    @State private var readingDirection: TextReadingDirection = SharedBridge.shared.readingDirection
+    @State private var smartMergeLines: Bool = SharedBridge.shared.smartMergeLines
     @State private var editingLandscape: Bool = false
     @State private var cropRect: NormalizedCropRect = SharedBridge.shared.cropRect(forLandscape: false)
     @State private var interactionMode: RegionInteractionMode = .adjust
@@ -313,6 +315,33 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Xử lý chữ OCR (kiểu LunaTranslator)")
+                    .font(.headline)
+
+                Picker("Chiều đọc chữ", selection: $readingDirection) {
+                    ForEach(TextReadingDirection.allCases) { dir in
+                        Text(dir.title).tag(dir)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: readingDirection) { newDir in
+                    SharedBridge.shared.readingDirection = newDir
+                }
+
+                Toggle("Ghép dòng thông minh thành câu", isOn: $smartMergeLines)
+                    .font(.subheadline)
+                    .onChange(of: smartMergeLines) { newValue in
+                        SharedBridge.shared.smartMergeLines = newValue
+                    }
+
+                Text("• Bật ghép dòng để nối các câu hội thoại bị xuống dòng thành 1 câu hoàn chỉnh trước khi dịch; chọn Dọc (Manga) nếu đọc truyện cột dọc từ phải sang trái.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         }
         .padding()
         .background(Color(.secondarySystemBackground))
@@ -481,6 +510,8 @@ struct ContentView: View {
         let bridge = SharedBridge.shared
         targetLanguage = bridge.targetLanguage
         orientationMode = bridge.orientationMode
+        readingDirection = bridge.readingDirection
+        smartMergeLines = bridge.smartMergeLines
         cropRect = bridge.cropRect(forLandscape: editingLandscape)
         pipManager.refreshFromBridge()
     }

@@ -10,12 +10,24 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private let stateLock = NSLock()
     private var lastScanTime: TimeInterval = 0
     private var isTranslating = false
+    private var requestSequenceID: UInt64 = 0
     private var lastRecognizedText = ""
     private var lastTargetLanguage = ""
     private var lastOrientationTag = ""
+    private var lastConfigSignature = ""
+    private var lastLumaFingerprint: [UInt8]?
 
-    private let minimumScanInterval: TimeInterval = 0.8
+    private let minimumScanInterval: TimeInterval = 0.6
+    private let fingerprintWidth = 32
+    private let fingerprintHeight = 16
+    private let pixelChangeThreshold = 1.8
     private let recognitionLanguages = ["ja", "zh-Hans", "zh-Hant", "en"]
+
+    private lazy var fingerprintContext = CIContext(options: [
+        .workingColorSpace: NSNull(),
+        .outputColorSpace: NSNull(),
+        .useSoftwareRenderer: false
+    ])
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         resetState()
@@ -55,19 +67,26 @@ final class SampleHandler: RPBroadcastSampleHandler {
         stateLock.lock()
         lastScanTime = 0
         isTranslating = false
+        requestSequenceID &+= 1
         lastRecognizedText = ""
         lastTargetLanguage = ""
         lastOrientationTag = ""
+        lastConfigSignature = ""
+        lastLumaFingerprint = nil
         stateLock.unlock()
     }
 
-    private func resetTranslatingState(clearCache: Bool) {
+    private func finishTranslation(sequenceID: UInt64, clearCache: Bool) -> Bool {
         stateLock.lock()
-        isTranslating = false
-        if clearCache {
+        defer { stateLock.unlock() }
+        let isLatest = (sequenceID == requestSequenceID)
+        if isLatest {
+            isTranslating = false
+        }
+        if clearCache && isLatest {
             lastRecognizedText = ""
         }
-        stateLock.unlock()
+        return isLatest
     }
 
     private func processVideoFrame(_ sampleBuffer: CMSampleBuffer) {
@@ -94,6 +113,17 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
         let orientationTag = isLandscape ? "Nằm ngang" : "Màn hình đứng"
         let crop = bridge.cropRect(forLandscape: isLandscape)
+        let targetLanguage = bridge.targetLanguage
+        let readingDirection = bridge.readingDirection
+        let smartMerge = bridge.smartMergeLines
+
+        let configSignature = [
+            targetLanguage,
+            orientationTag,
+            readingDirection.rawValue,
+            String(smartMerge),
+            String(format: "%.3f,%.3f,%.3f,%.3f", crop.x, crop.y, crop.width, crop.height)
+        ].joined(separator: "|")
 
         let extent = ciImage.extent
         let rectX = extent.origin.x + crop.x * extent.width
@@ -108,20 +138,46 @@ final class SampleHandler: RPBroadcastSampleHandler {
             .cropped(to: cropRect)
             .transformed(by: CGAffineTransform(translationX: -cropRect.origin.x, y: -cropRect.origin.y))
 
-        let recognizedText = recognizeText(in: croppedImage)
+        let fingerprint = computeLumaFingerprint(for: croppedImage, size: cropRect.size)
+
+        stateLock.lock()
+        let configChanged = (configSignature != lastConfigSignature)
+        if !configChanged, let fingerprint, let previous = lastLumaFingerprint {
+            let diff = meanAbsoluteDifference(fingerprint, previous)
+            if diff < pixelChangeThreshold {
+                stateLock.unlock()
+                return
+            }
+        }
+        lastConfigSignature = configSignature
+        if let fingerprint {
+            lastLumaFingerprint = fingerprint
+        }
+        stateLock.unlock()
+
+        let recognizedText = recognizeText(
+            in: croppedImage,
+            direction: readingDirection,
+            smartMerge: smartMerge
+        )
         guard !recognizedText.isEmpty else {
             updateDiagnosticIfChanged("Đang quét (\(orientationTag)) — chưa thấy chữ trong vùng chọn")
             return
         }
 
-        let targetLanguage = bridge.targetLanguage
-
         stateLock.lock()
-        if isTranslating || (recognizedText == lastRecognizedText && targetLanguage == lastTargetLanguage && orientationTag == lastOrientationTag) {
+        if isTranslating {
             stateLock.unlock()
             return
         }
+        if !configChanged && OCRTextProcessor.isFuzzyDuplicate(recognizedText, lastRecognizedText) {
+            stateLock.unlock()
+            return
+        }
+
         isTranslating = true
+        requestSequenceID &+= 1
+        let activeSeq = requestSequenceID
         lastRecognizedText = recognizedText
         lastTargetLanguage = targetLanguage
         lastOrientationTag = orientationTag
@@ -139,7 +195,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
             guard let self else { return }
             switch result {
             case .success(let translated):
-                self.resetTranslatingState(clearCache: false)
+                guard self.finishTranslation(sequenceID: activeSeq, clearCache: false) else { return }
                 SharedBridge.shared.updateBroadcastResult(
                     recognizedText: recognizedText,
                     translatedText: translated,
@@ -147,13 +203,40 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 )
 
             case .failure(let error):
-                self.resetTranslatingState(clearCache: true)
+                guard self.finishTranslation(sequenceID: activeSeq, clearCache: true) else { return }
                 SharedBridge.shared.updateBroadcastResult(
                     recognizedText: recognizedText,
                     diagnosticStatus: "Lỗi dịch (\(orientationTag)): \(error.localizedDescription)"
                 )
             }
         }
+    }
+
+    private func computeLumaFingerprint(for image: CIImage, size: CGSize) -> [UInt8]? {
+        guard size.width > 0, size.height > 0 else { return nil }
+        let scaleX = CGFloat(fingerprintWidth) / size.width
+        let scaleY = CGFloat(fingerprintHeight) / size.height
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+
+        var buffer = [UInt8](repeating: 0, count: fingerprintWidth * fingerprintHeight)
+        fingerprintContext.render(
+            scaled,
+            toBitmap: &buffer,
+            rowBytes: fingerprintWidth,
+            bounds: CGRect(x: 0, y: 0, width: fingerprintWidth, height: fingerprintHeight),
+            format: .L8,
+            colorSpace: nil
+        )
+        return buffer
+    }
+
+    private func meanAbsoluteDifference(_ lhs: [UInt8], _ rhs: [UInt8]) -> Double {
+        guard lhs.count == rhs.count, !lhs.isEmpty else { return 255.0 }
+        var total = 0
+        for idx in lhs.indices {
+            total += abs(Int(lhs[idx]) - Int(rhs[idx]))
+        }
+        return Double(total) / Double(lhs.count)
     }
 
     private func updateDiagnosticIfChanged(_ status: String) {
@@ -218,7 +301,11 @@ final class SampleHandler: RPBroadcastSampleHandler {
         }
     }
 
-    private func recognizeText(in image: CIImage) -> String {
+    private func recognizeText(
+        in image: CIImage,
+        direction: TextReadingDirection,
+        smartMerge: Bool
+    ) -> String {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = recognitionLanguages
@@ -232,9 +319,15 @@ final class SampleHandler: RPBroadcastSampleHandler {
         }
 
         guard let observations = request.results else { return "" }
-        return observations
-            .compactMap { $0.topCandidates(1).first?.string }
-            .joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let boxes: [RecognizedLineBox] = observations.compactMap { obs in
+            guard let text = obs.topCandidates(1).first?.string else { return nil }
+            return RecognizedLineBox(text: text, visionBoundingBox: obs.boundingBox)
+        }
+
+        return OCRTextProcessor.processObservations(
+            boxes,
+            direction: direction,
+            smartMerge: smartMerge
+        )
     }
 }

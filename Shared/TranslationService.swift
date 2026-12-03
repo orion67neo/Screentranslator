@@ -24,6 +24,10 @@ final class TranslationService {
     static let shared = TranslationService()
 
     private let session: URLSession
+    private let cacheLock = NSLock()
+    private var cache: [String: String] = [:]
+    private var cacheOrder: [String] = []
+    private let maxCacheEntries = 150
 
     private init() {
         let config = URLSessionConfiguration.ephemeral
@@ -46,14 +50,22 @@ final class TranslationService {
             return
         }
 
+        let cacheKey = "\(targetLanguage)|\(trimmed)"
+        if let cached = getCachedTranslation(for: cacheKey) {
+            completion(.success(cached))
+            return
+        }
+
         requestPrimary(text: trimmed, targetLanguage: targetLanguage) { [weak self] primaryResult in
             switch primaryResult {
             case .success(let translated):
+                self?.storeCachedTranslation(translated, for: cacheKey)
                 completion(.success(translated))
             case .failure:
                 self?.requestFallback(text: trimmed, targetLanguage: targetLanguage) { fallbackResult in
                     switch fallbackResult {
                     case .success(let translated):
+                        self?.storeCachedTranslation(translated, for: cacheKey)
                         completion(.success(translated))
                     case .failure:
                         completion(primaryResult)
@@ -61,6 +73,32 @@ final class TranslationService {
                 }
             }
         }
+    }
+
+    private func getCachedTranslation(for key: String) -> String? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard let value = cache[key] else { return nil }
+        if let idx = cacheOrder.firstIndex(of: key) {
+            cacheOrder.remove(at: idx)
+            cacheOrder.append(key)
+        }
+        return value
+    }
+
+    private func storeCachedTranslation(_ value: String, for key: String) {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if cache[key] != nil {
+            if let idx = cacheOrder.firstIndex(of: key) {
+                cacheOrder.remove(at: idx)
+            }
+        } else if cacheOrder.count >= maxCacheEntries, let oldest = cacheOrder.first {
+            cacheOrder.removeFirst()
+            cache.removeValue(forKey: oldest)
+        }
+        cache[key] = value
+        cacheOrder.append(key)
     }
 
     private func requestPrimary(

@@ -1,0 +1,6 @@
+LunaTranslator_x64/
+build/
+Payload/
+*.ipa
+*.xcodeproj/
+.DS_Store

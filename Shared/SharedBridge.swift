@@ -22,6 +22,25 @@ enum ScreenOrientationMode: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+enum TextReadingDirection: String, CaseIterable, Identifiable, Codable {
+    case auto
+    case horizontal
+    case vertical
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto:
+            return "Tự động"
+        case .horizontal:
+            return "Ngang"
+        case .vertical:
+            return "Dọc (Manga)"
+        }
+    }
+}
+
 struct NormalizedCropRect: Equatable, Codable {
     var x: Double
     var y: Double
@@ -54,6 +73,8 @@ struct NormalizedCropRect: Equatable, Codable {
 private struct SharedStateFile: Codable {
     var targetLanguage: String
     var orientationMode: String
+    var readingDirection: String?
+    var smartMergeLines: Bool?
     var portraitCrop: NormalizedCropRect
     var landscapeCrop: NormalizedCropRect
     var translatedText: String
@@ -78,6 +99,8 @@ final class SharedBridge {
         static let landscapeCropWidth = "landscapeCropWidth"
         static let landscapeCropHeight = "landscapeCropHeight"
         static let orientationMode = "orientationMode"
+        static let readingDirection = "readingDirection"
+        static let smartMergeLines = "smartMergeLines"
         static let translatedText = "translatedText"
         static let lastRecognizedText = "lastRecognizedText"
         static let diagnosticStatus = "diagnosticStatus"
@@ -94,6 +117,8 @@ final class SharedBridge {
         static let landscapeCropWidth = 0.70
         static let landscapeCropHeight = 0.24
         static let orientationMode = ScreenOrientationMode.auto.rawValue
+        static let readingDirection = TextReadingDirection.auto.rawValue
+        static let smartMergeLines = true
         static let translatedText = "Sẵn sàng dịch màn hình..."
         static let diagnosticStatus = "Chưa bật ReplayKit"
     }
@@ -124,6 +149,8 @@ final class SharedBridge {
             Keys.landscapeCropWidth: Defaults.landscapeCropWidth,
             Keys.landscapeCropHeight: Defaults.landscapeCropHeight,
             Keys.orientationMode: Defaults.orientationMode,
+            Keys.readingDirection: Defaults.readingDirection,
+            Keys.smartMergeLines: Defaults.smartMergeLines,
             Keys.translatedText: Defaults.translatedText,
             Keys.lastRecognizedText: "",
             Keys.diagnosticStatus: Defaults.diagnosticStatus
@@ -199,6 +226,44 @@ final class SharedBridge {
             defer { stateLock.unlock() }
             defaults.set(newValue.rawValue, forKey: Keys.orientationMode)
             mutateStateFileLocked { $0.orientationMode = newValue.rawValue }
+        }
+    }
+
+    var readingDirection: TextReadingDirection {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            if let fileState = readStateFileLocked(),
+               let raw = fileState.readingDirection,
+               let dir = TextReadingDirection(rawValue: raw) {
+                return dir
+            }
+            let raw = defaults.string(forKey: Keys.readingDirection) ?? Defaults.readingDirection
+            return TextReadingDirection(rawValue: raw) ?? .auto
+        }
+        set {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            defaults.set(newValue.rawValue, forKey: Keys.readingDirection)
+            mutateStateFileLocked { $0.readingDirection = newValue.rawValue }
+        }
+    }
+
+    var smartMergeLines: Bool {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            if let fileState = readStateFileLocked(),
+               let merge = fileState.smartMergeLines {
+                return merge
+            }
+            return (defaults.object(forKey: Keys.smartMergeLines) as? NSNumber)?.boolValue ?? Defaults.smartMergeLines
+        }
+        set {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            defaults.set(newValue, forKey: Keys.smartMergeLines)
+            mutateStateFileLocked { $0.smartMergeLines = newValue }
         }
     }
 
@@ -410,6 +475,8 @@ final class SharedBridge {
         var state = readStateFileLocked() ?? SharedStateFile(
             targetLanguage: defaults.string(forKey: Keys.targetLanguage) ?? Defaults.targetLanguage,
             orientationMode: defaults.string(forKey: Keys.orientationMode) ?? Defaults.orientationMode,
+            readingDirection: defaults.string(forKey: Keys.readingDirection) ?? Defaults.readingDirection,
+            smartMergeLines: (defaults.object(forKey: Keys.smartMergeLines) as? NSNumber)?.boolValue ?? Defaults.smartMergeLines,
             portraitCrop: readCropFromDefaultsLocked(forLandscape: false),
             landscapeCrop: readCropFromDefaultsLocked(forLandscape: true),
             translatedText: defaults.string(forKey: Keys.translatedText) ?? Defaults.translatedText,
