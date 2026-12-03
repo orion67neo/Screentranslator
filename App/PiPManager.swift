@@ -72,13 +72,16 @@ final class PiPManager: NSObject, ObservableObject {
         pipErrorMessage = ""
 
         if pipController.isPictureInPictureActive {
+            pipController.canStartPictureInPictureAutomaticallyFromInline = false
             pipController.stopPictureInPicture()
             stopSilentKeepaliveAudio()
+            deactivateAudioSession()
             return
         }
 
         configureAudioSession()
         startSilentKeepaliveAudio()
+        pipController.canStartPictureInPictureAutomaticallyFromInline = false
 
         if let controlTimebase {
             CMTimebaseSetRate(controlTimebase, rate: 1.0)
@@ -97,6 +100,7 @@ final class PiPManager: NSObject, ObservableObject {
                     controller.startPictureInPicture()
                 } else {
                     self.stopSilentKeepaliveAudio()
+                    self.deactivateAudioSession()
                     self.pipErrorMessage = "PiP chưa sẵn sàng (isPictureInPicturePossible = false). Hãy đảm bảo khung xem trước PiP đang hiển thị trên màn hình và thiết bị đang không chạy trên Simulator."
                 }
             }
@@ -183,6 +187,10 @@ final class PiPManager: NSObject, ObservableObject {
         }
     }
 
+    private func deactivateAudioSession() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
     private func prepareSilentKeepaliveAudio() {
         let wavData = Self.makeSilentWavData()
         if let player = try? AVAudioPlayer(data: wavData) {
@@ -248,7 +256,7 @@ final class PiPManager: NSObject, ObservableObject {
         )
         let controller = AVPictureInPictureController(contentSource: contentSource)
         controller.delegate = self
-        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        controller.canStartPictureInPictureAutomaticallyFromInline = false
         controller.requiresLinearPlayback = true
 
         let activeObs = controller.observe(\.isPictureInPictureActive, options: [.initial, .new]) { [weak self] ctrl, _ in
@@ -496,8 +504,10 @@ extension PiPManager: AVPictureInPictureControllerDelegate {
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         DispatchQueue.main.async {
+            pictureInPictureController.canStartPictureInPictureAutomaticallyFromInline = false
             self.isPiPActive = false
             self.stopSilentKeepaliveAudio()
+            self.deactivateAudioSession()
         }
     }
 
@@ -506,8 +516,10 @@ extension PiPManager: AVPictureInPictureControllerDelegate {
         failedToStartPictureInPictureWithError error: Error
     ) {
         DispatchQueue.main.async {
+            pictureInPictureController.canStartPictureInPictureAutomaticallyFromInline = false
             self.isPiPActive = false
             self.stopSilentKeepaliveAudio()
+            self.deactivateAudioSession()
             self.pipErrorMessage = "Không thể mở PiP: \(error.localizedDescription)"
         }
     }
