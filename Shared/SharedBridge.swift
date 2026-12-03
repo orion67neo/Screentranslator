@@ -72,6 +72,8 @@ struct NormalizedCropRect: Equatable, Codable {
 
 private struct SharedStateFile: Codable {
     var targetLanguage: String
+    var translationMode: String?
+    var speechSourceLanguage: String?
     var orientationMode: String
     var readingDirection: String?
     var smartMergeLines: Bool?
@@ -90,6 +92,8 @@ final class SharedBridge {
 
     private enum Keys {
         static let targetLanguage = "targetLanguage"
+        static let translationMode = "translationMode"
+        static let speechSourceLanguage = "speechSourceLanguage"
         static let cropX = "cropX"
         static let cropY = "cropY"
         static let cropWidth = "cropWidth"
@@ -108,6 +112,8 @@ final class SharedBridge {
 
     enum Defaults {
         static let targetLanguage = "vi"
+        static let translationMode = "ocr"
+        static let speechSourceLanguage = "ja-JP"
         static let cropX = 0.05
         static let cropY = 0.65
         static let cropWidth = 0.90
@@ -140,6 +146,8 @@ final class SharedBridge {
         let suiteDefaults = UserDefaults(suiteName: resolved.id) ?? .standard
         suiteDefaults.register(defaults: [
             Keys.targetLanguage: Defaults.targetLanguage,
+            Keys.translationMode: Defaults.translationMode,
+            Keys.speechSourceLanguage: Defaults.speechSourceLanguage,
             Keys.cropX: Defaults.cropX,
             Keys.cropY: Defaults.cropY,
             Keys.cropWidth: Defaults.cropWidth,
@@ -207,6 +215,47 @@ final class SharedBridge {
             defer { stateLock.unlock() }
             defaults.set(newValue, forKey: Keys.targetLanguage)
             mutateStateFileLocked { $0.targetLanguage = newValue }
+        }
+    }
+
+    var translationMode: String {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            if let fileState = readStateFileLocked(),
+               let mode = fileState.translationMode,
+               mode == "ocr" || mode == "audio" {
+                return mode
+            }
+            let value = defaults.string(forKey: Keys.translationMode)
+            return (value == "audio") ? "audio" : Defaults.translationMode
+        }
+        set {
+            let normalized = (newValue == "audio") ? "audio" : "ocr"
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            defaults.set(normalized, forKey: Keys.translationMode)
+            mutateStateFileLocked { $0.translationMode = normalized }
+        }
+    }
+
+    var speechSourceLanguage: String {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            if let fileState = readStateFileLocked(),
+               let lang = fileState.speechSourceLanguage,
+               !lang.isEmpty {
+                return lang
+            }
+            let value = defaults.string(forKey: Keys.speechSourceLanguage)
+            return (value?.isEmpty == false) ? value! : Defaults.speechSourceLanguage
+        }
+        set {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            defaults.set(newValue, forKey: Keys.speechSourceLanguage)
+            mutateStateFileLocked { $0.speechSourceLanguage = newValue }
         }
     }
 
@@ -474,6 +523,8 @@ final class SharedBridge {
 
         var state = readStateFileLocked() ?? SharedStateFile(
             targetLanguage: defaults.string(forKey: Keys.targetLanguage) ?? Defaults.targetLanguage,
+            translationMode: defaults.string(forKey: Keys.translationMode) ?? Defaults.translationMode,
+            speechSourceLanguage: defaults.string(forKey: Keys.speechSourceLanguage) ?? Defaults.speechSourceLanguage,
             orientationMode: defaults.string(forKey: Keys.orientationMode) ?? Defaults.orientationMode,
             readingDirection: defaults.string(forKey: Keys.readingDirection) ?? Defaults.readingDirection,
             smartMergeLines: (defaults.object(forKey: Keys.smartMergeLines) as? NSNumber)?.boolValue ?? Defaults.smartMergeLines,

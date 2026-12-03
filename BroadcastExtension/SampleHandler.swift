@@ -4,9 +4,11 @@ import CoreMedia
 import Foundation
 import ImageIO
 import ReplayKit
+import Speech
 import Vision
 
 final class SampleHandler: RPBroadcastSampleHandler {
+    // MARK: - OCR State
     private let stateLock = NSLock()
     private var lastScanTime: TimeInterval = 0
     private var isTranslating = false
@@ -29,11 +31,32 @@ final class SampleHandler: RPBroadcastSampleHandler {
         .useSoftwareRenderer: false
     ])
 
+    // MARK: - Speech Recognition (Livestream Audio) State
+    private let speechLock = NSLock()
+    private var speechRecognizer: SFSpeechRecognizer?
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var recognitionTask: SFSpeechRecognitionTask?
+    private var activeSpeechLocale = ""
+    private var speechSessionStartTime: TimeInterval = 0
+    private var nextSpeechRestartTime: TimeInterval = 0
+    private var speechSessionID: UInt64 = 0
+    private var lastSpeechTranslateTime: TimeInterval = 0
+    private var lastSpeechTranslatedSource = ""
+    private var speechTranslateSeqID: UInt64 = 0
+
+    private let speechAutoRestartInterval: TimeInterval = 40.0
+    private let speechMinimumTranslateInterval: TimeInterval = 1.8
+    private let speechRollingMaxLength = 150
+
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
-        resetState()
-        SharedBridge.shared.updateBroadcastResult(
-            diagnosticStatus: "ReplayKit đang chạy — chờ khung hình..."
-        )
+        resetOCRState()
+        stopSpeechRecognition(resetTranslateTracking: true)
+
+        let mode = SharedBridge.shared.translationMode
+        let status = (mode == "audio")
+            ? "ReplayKit Audio đang chạy — chờ âm thanh..."
+            : "ReplayKit đang chạy — chờ khung hình..."
+        SharedBridge.shared.updateBroadcastResult(diagnosticStatus: status)
     }
 
     override func broadcastPaused() {
@@ -49,21 +72,242 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
 
     override func broadcastFinished() {
-        resetState()
+        stopSpeechRecognition(resetTranslateTracking: true)
+        resetOCRState()
         SharedBridge.shared.updateBroadcastResult(
             diagnosticStatus: "ReplayKit đã dừng"
         )
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
-        guard sampleBufferType == .video else { return }
+        let mode = SharedBridge.shared.translationMode
 
-        autoreleasepool {
-            processVideoFrame(sampleBuffer)
+        if mode == "audio" {
+            guard sampleBufferType == .audioApp else { return }
+            autoreleasepool {
+                processAudioSampleBuffer(sampleBuffer)
+            }
+        } else {
+            stopSpeechRecognitionIfRunning()
+            guard sampleBufferType == .video else { return }
+            autoreleasepool {
+                processVideoFrame(sampleBuffer)
+            }
         }
     }
 
-    private func resetState() {
+    // MARK: - Speech Recognition Pipeline
+
+    private func processAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
+            stopSpeechRecognitionIfRunning()
+            updateDiagnosticIfChanged("Chưa cấp quyền Nhận diện giọng nói — hãy mở app và bấm Cấp quyền")
+            return
+        }
+
+        let localeID = SharedBridge.shared.speechSourceLanguage
+        let now = CFAbsoluteTimeGetCurrent()
+
+        speechLock.lock()
+        let needsLocaleSwitch = (activeSpeechLocale != localeID)
+        let needsSession = (recognitionRequest == nil || recognitionTask == nil)
+        let exceededMaxSession = (!needsSession && (now - speechSessionStartTime) >= speechAutoRestartInterval)
+
+        if needsLocaleSwitch || exceededMaxSession || (needsSession && now >= nextSpeechRestartTime) {
+            restartSpeechSessionLocked(localeIdentifier: localeID, now: now)
+        }
+
+        let activeRequest = recognitionRequest
+        speechLock.unlock()
+
+        activeRequest?.appendAudioSampleBuffer(sampleBuffer)
+    }
+
+    private func restartSpeechSessionLocked(localeIdentifier: String, now: TimeInterval) {
+        stopSpeechRecognitionLocked(resetTranslateTracking: false)
+
+        speechSessionID &+= 1
+        let currentSessionID = speechSessionID
+        activeSpeechLocale = localeIdentifier
+        speechSessionStartTime = now
+        nextSpeechRestartTime = 0
+
+        if speechRecognizer == nil || speechRecognizer?.locale.identifier != localeIdentifier {
+            speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))
+        }
+
+        guard let recognizer = speechRecognizer, recognizer.isAvailable else {
+            nextSpeechRestartTime = now + 2.0
+            SharedBridge.shared.updateBroadcastResult(
+                diagnosticStatus: "Nhận diện giọng nói (\(localeIdentifier)) chưa sẵn sàng"
+            )
+            return
+        }
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.requiresOnDeviceRecognition = false
+        self.recognitionRequest = request
+
+        SharedBridge.shared.updateBroadcastResult(
+            diagnosticStatus: "Đang nghe livestream (\(localeIdentifier))..."
+        )
+
+        self.recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            self?.handleSpeechResult(
+                sessionID: currentSessionID,
+                localeIdentifier: localeIdentifier,
+                result: result,
+                error: error
+            )
+        }
+    }
+
+    private func handleSpeechResult(
+        sessionID: UInt64,
+        localeIdentifier: String,
+        result: SFSpeechRecognitionResult?,
+        error: Error?
+    ) {
+        speechLock.lock()
+        guard sessionID == speechSessionID else {
+            speechLock.unlock()
+            return
+        }
+
+        var textToTranslate: String?
+        var activeSeq: UInt64 = 0
+        var shouldRestartAfterFinal = false
+        var shouldResetOnError = false
+
+        if let result {
+            let rawText = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clippedText = Self.rollingTail(of: rawText, maxLength: speechRollingMaxLength)
+            let now = CFAbsoluteTimeGetCurrent()
+
+            if !clippedText.isEmpty {
+                let isDue = (now - lastSpeechTranslateTime) >= speechMinimumTranslateInterval
+                let changed = (clippedText != lastSpeechTranslatedSource)
+                if (result.isFinal && changed) || (isDue && changed) {
+                    lastSpeechTranslateTime = now
+                    lastSpeechTranslatedSource = clippedText
+                    speechTranslateSeqID &+= 1
+                    activeSeq = speechTranslateSeqID
+                    textToTranslate = clippedText
+                }
+            }
+
+            if result.isFinal {
+                shouldRestartAfterFinal = true
+                stopSpeechRecognitionLocked(resetTranslateTracking: false)
+                nextSpeechRestartTime = 0
+            }
+        } else if error != nil {
+            shouldResetOnError = true
+            stopSpeechRecognitionLocked(resetTranslateTracking: false)
+            nextSpeechRestartTime = CFAbsoluteTimeGetCurrent() + 1.0
+        }
+
+        speechLock.unlock()
+
+        if let textToTranslate {
+            let targetLanguage = SharedBridge.shared.targetLanguage
+            SharedBridge.shared.updateBroadcastResult(
+                recognizedText: textToTranslate,
+                diagnosticStatus: "Đang nghe (\(localeIdentifier)) -> đang dịch..."
+            )
+
+            TranslationService.shared.translate(
+                text: textToTranslate,
+                targetLanguage: targetLanguage
+            ) { [weak self] translationResult in
+                guard let self else { return }
+
+                self.speechLock.lock()
+                let isLatest = (activeSeq == self.speechTranslateSeqID)
+                if case .failure = translationResult, isLatest {
+                    self.lastSpeechTranslatedSource = ""
+                }
+                self.speechLock.unlock()
+
+                guard isLatest else { return }
+
+                switch translationResult {
+                case .success(let translated):
+                    SharedBridge.shared.updateBroadcastResult(
+                        recognizedText: textToTranslate,
+                        translatedText: translated,
+                        diagnosticStatus: "Đang nghe livestream (\(localeIdentifier))"
+                    )
+                case .failure(let transError):
+                    SharedBridge.shared.updateBroadcastResult(
+                        recognizedText: textToTranslate,
+                        diagnosticStatus: "Lỗi dịch audio (\(localeIdentifier)): \(transError.localizedDescription)"
+                    )
+                }
+            }
+        } else if shouldRestartAfterFinal {
+            updateDiagnosticIfChanged("Đang nghe livestream (\(localeIdentifier))...")
+        } else if shouldResetOnError {
+            updateDiagnosticIfChanged("Đang chờ âm thanh livestream (\(localeIdentifier))...")
+        }
+    }
+
+    private func stopSpeechRecognitionIfRunning() {
+        speechLock.lock()
+        let hasActive = (recognitionRequest != nil || recognitionTask != nil)
+        if hasActive {
+            stopSpeechRecognitionLocked(resetTranslateTracking: true)
+        }
+        speechLock.unlock()
+    }
+
+    private func stopSpeechRecognition(resetTranslateTracking: Bool) {
+        speechLock.lock()
+        stopSpeechRecognitionLocked(resetTranslateTracking: resetTranslateTracking)
+        if resetTranslateTracking {
+            speechRecognizer = nil
+        }
+        speechLock.unlock()
+    }
+
+    private func stopSpeechRecognitionLocked(resetTranslateTracking: Bool) {
+        speechSessionID &+= 1
+        recognitionRequest?.endAudio()
+        recognitionTask?.cancel()
+        recognitionRequest = nil
+        recognitionTask = nil
+        speechSessionStartTime = 0
+        if resetTranslateTracking {
+            activeSpeechLocale = ""
+            nextSpeechRestartTime = 0
+            lastSpeechTranslateTime = 0
+            lastSpeechTranslatedSource = ""
+            speechTranslateSeqID &+= 1
+        }
+    }
+
+    private static func rollingTail(of text: String, maxLength: Int) -> String {
+        guard text.count > maxLength else { return text }
+        let startIdx = text.index(text.endIndex, offsetBy: -maxLength)
+        let suffix = String(text[startIdx...])
+        let separators = CharacterSet(charactersIn: " 。、，.,!?！？\n")
+        let scanLimit = min(25, suffix.count)
+        for (offset, ch) in suffix.prefix(scanLimit).enumerated() {
+            if let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1, separators.contains(scalar) {
+                let nextIdx = suffix.index(suffix.startIndex, offsetBy: offset + 1)
+                let trimmed = String(suffix[nextIdx...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return trimmed
+                }
+            }
+        }
+        return suffix.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: - OCR Pipeline
+
+    private func resetOCRState() {
         stateLock.lock()
         lastScanTime = 0
         isTranslating = false

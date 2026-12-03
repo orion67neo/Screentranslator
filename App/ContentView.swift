@@ -1,6 +1,7 @@
 import AVFoundation
 import PhotosUI
 import ReplayKit
+import Speech
 import SwiftUI
 
 @main
@@ -31,7 +32,11 @@ private enum RegionInteractionMode: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @StateObject private var pipManager = PiPManager()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
 
+    @State private var translationMode: String = SharedBridge.shared.translationMode
+    @State private var speechSourceLanguage: String = SharedBridge.shared.speechSourceLanguage
+    @State private var speechAuthorizationStatus: SFSpeechRecognizerAuthorizationStatus = SFSpeechRecognizer.authorizationStatus()
     @State private var targetLanguage: String = SharedBridge.shared.targetLanguage
     @State private var orientationMode: ScreenOrientationMode = SharedBridge.shared.orientationMode
     @State private var readingDirection: TextReadingDirection = SharedBridge.shared.readingDirection
@@ -93,10 +98,16 @@ struct ContentView: View {
 
                 ScrollView {
                     VStack(spacing: 16) {
+                        modeSelectionSection
+                        if translationMode == "audio" {
+                            audioSettingsSection
+                        }
                         controlSection
                         diagnosticsSection
                         settingsSection
-                        cropSection
+                        if translationMode == "ocr" {
+                            cropSection
+                        }
                     }
                     .padding()
                 }
@@ -108,6 +119,7 @@ struct ContentView: View {
             }
             .onChange(of: scenePhase) { newPhase in
                 if newPhase == .active {
+                    speechAuthorizationStatus = SFSpeechRecognizer.authorizationStatus()
                     pipManager.refreshFromBridge()
                 }
             }
@@ -170,6 +182,110 @@ struct ContentView: View {
                     .cornerRadius(8)
                 }
                 .disabled(pipManager.isTestingTranslation)
+            }
+        }
+    }
+
+    private var modeSelectionSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Chế độ dịch")
+                .font(.headline)
+
+            Picker("Chế độ dịch", selection: $translationMode) {
+                Text("Quét chữ (OCR)").tag("ocr")
+                Text("Nghe Livestream (Audio)").tag("audio")
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: translationMode) { newMode in
+                SharedBridge.shared.translationMode = newMode
+                speechAuthorizationStatus = SFSpeechRecognizer.authorizationStatus()
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(12)
+    }
+
+    private var audioSettingsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Cài đặt Nghe Livestream (Audio)")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Ngôn ngữ giọng nói nguồn")
+                    .font(.subheadline.weight(.medium))
+
+                Picker("Ngôn ngữ giọng nói nguồn", selection: $speechSourceLanguage) {
+                    Text("Tiếng Nhật").tag("ja-JP")
+                    Text("Tiếng Anh").tag("en-US")
+                    Text("Tiếng Trung").tag("zh-CN")
+                    Text("Tiếng Hàn").tag("ko-KR")
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: speechSourceLanguage) { newLocale in
+                    SharedBridge.shared.speechSourceLanguage = newLocale
+                }
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: speechAuthorizationStatus == .authorized ? "checkmark.circle.fill" : "mic.slash.circle.fill")
+                    .foregroundColor(speechAuthorizationStatus == .authorized ? .green : .orange)
+                Text(speechStatusText)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(speechAuthorizationStatus == .denied ? .red : .secondary)
+            }
+
+            if speechAuthorizationStatus != .authorized {
+                Button {
+                    requestSpeechPermission()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "waveform.and.mic")
+                        Text(speechAuthorizationStatus == .denied ? "Mở Cài đặt cấp quyền Giọng nói" : "Cấp quyền Nhận diện giọng nói")
+                            .fontWeight(.semibold)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(Color.indigo)
+                    .foregroundColor(.white)
+                    .cornerRadius(10)
+                }
+            }
+
+            Text("Lưu ý: Vui lòng cấp quyền Nhận diện giọng nói tại đây trước khi bấm Broadcast, vì Broadcast Extension không tự hiện bảng xin quyền của iOS.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(12)
+    }
+
+    private var speechStatusText: String {
+        switch speechAuthorizationStatus {
+        case .authorized:
+            return "Quyền Nhận diện giọng nói: Đã cấp phép"
+        case .denied:
+            return "Quyền Nhận diện giọng nói: Đã bị từ chối"
+        case .restricted:
+            return "Quyền Nhận diện giọng nói: Bị hạn chế trên thiết bị"
+        case .notDetermined:
+            return "Quyền Nhận diện giọng nói: Chưa cấp quyền"
+        @unknown default:
+            return "Quyền Nhận diện giọng nói: Không xác định"
+        }
+    }
+
+    private func requestSpeechPermission() {
+        if speechAuthorizationStatus == .denied,
+           let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+            openURL(settingsURL)
+            return
+        }
+
+        SFSpeechRecognizer.requestAuthorization { status in
+            DispatchQueue.main.async {
+                speechAuthorizationStatus = status
             }
         }
     }
@@ -237,7 +353,7 @@ struct ContentView: View {
                 .foregroundColor(.secondary)
 
             if !pipManager.lastRecognizedSource.isEmpty {
-                Text("• OCR gốc: \(pipManager.lastRecognizedSource)")
+                Text("• Nội dung gốc: \(pipManager.lastRecognizedSource)")
                     .font(.caption)
                     .foregroundColor(.primary)
                     .textSelection(.enabled)
@@ -282,65 +398,67 @@ struct ContentView: View {
                 }
             }
 
-            Divider()
+            if translationMode == "ocr" {
+                Divider()
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Chế độ xoay màn hình khi dịch")
-                    .font(.headline)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Chế độ xoay màn hình khi dịch")
+                        .font(.headline)
 
-                Picker("Hướng màn hình", selection: $orientationMode) {
-                    ForEach(ScreenOrientationMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
+                    Picker("Hướng màn hình", selection: $orientationMode) {
+                        ForEach(ScreenOrientationMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
                     }
-                }
-                .pickerStyle(.menu)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color(.tertiarySystemBackground))
-                .cornerRadius(8)
-                .onChange(of: orientationMode) { newMode in
-                    SharedBridge.shared.orientationMode = newMode
-                    switch newMode {
-                    case .portrait:
-                        switchEditingOrientation(landscape: false)
-                    case .landscapeLeft, .landscapeRight:
-                        switchEditingOrientation(landscape: true)
-                    case .auto:
-                        break
-                    }
-                }
-
-                Text("• Tự động: tự nhận biết điện thoại đang đứng hay nằm ngang và áp dụng đúng vùng cắt tương ứng. Chọn Ngang (Trái/Phải) nếu game khóa hướng xoay.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Xử lý chữ OCR (kiểu LunaTranslator)")
-                    .font(.headline)
-
-                Picker("Chiều đọc chữ", selection: $readingDirection) {
-                    ForEach(TextReadingDirection.allCases) { dir in
-                        Text(dir.title).tag(dir)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: readingDirection) { newDir in
-                    SharedBridge.shared.readingDirection = newDir
-                }
-
-                Toggle("Ghép dòng thông minh thành câu", isOn: $smartMergeLines)
-                    .font(.subheadline)
-                    .onChange(of: smartMergeLines) { newValue in
-                        SharedBridge.shared.smartMergeLines = newValue
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color(.tertiarySystemBackground))
+                    .cornerRadius(8)
+                    .onChange(of: orientationMode) { newMode in
+                        SharedBridge.shared.orientationMode = newMode
+                        switch newMode {
+                        case .portrait:
+                            switchEditingOrientation(landscape: false)
+                        case .landscapeLeft, .landscapeRight:
+                            switchEditingOrientation(landscape: true)
+                        case .auto:
+                            break
+                        }
                     }
 
-                Text("• Bật ghép dòng để nối các câu hội thoại bị xuống dòng thành 1 câu hoàn chỉnh trước khi dịch; chọn Dọc (Manga) nếu đọc truyện cột dọc từ phải sang trái.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                    Text("• Tự động: tự nhận biết điện thoại đang đứng hay nằm ngang và áp dụng đúng vùng cắt tương ứng. Chọn Ngang (Trái/Phải) nếu game khóa hướng xoay.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Xử lý chữ OCR (kiểu LunaTranslator)")
+                        .font(.headline)
+
+                    Picker("Chiều đọc chữ", selection: $readingDirection) {
+                        ForEach(TextReadingDirection.allCases) { dir in
+                            Text(dir.title).tag(dir)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: readingDirection) { newDir in
+                        SharedBridge.shared.readingDirection = newDir
+                    }
+
+                    Toggle("Ghép dòng thông minh thành câu", isOn: $smartMergeLines)
+                        .font(.subheadline)
+                        .onChange(of: smartMergeLines) { newValue in
+                            SharedBridge.shared.smartMergeLines = newValue
+                        }
+
+                    Text("• Bật ghép dòng để nối các câu hội thoại bị xuống dòng thành 1 câu hoàn chỉnh trước khi dịch; chọn Dọc (Manga) nếu đọc truyện cột dọc từ phải sang trái.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
             }
         }
         .padding()
@@ -508,6 +626,9 @@ struct ContentView: View {
 
     private func syncFromBridge() {
         let bridge = SharedBridge.shared
+        translationMode = bridge.translationMode
+        speechSourceLanguage = bridge.speechSourceLanguage
+        speechAuthorizationStatus = SFSpeechRecognizer.authorizationStatus()
         targetLanguage = bridge.targetLanguage
         orientationMode = bridge.orientationMode
         readingDirection = bridge.readingDirection
